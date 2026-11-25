@@ -4,7 +4,7 @@
 // is the refresh until then. The Api arrives as a prop so unit tests mount
 // without a network.
 
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ElButton,
@@ -76,6 +76,18 @@ const poll = usePollNote(api, () => props.id, {
 // The transcript toast fires the moment a transcript entry first appears;
 // a note that already had one when it mounted says nothing.
 const transcriptAnnounced = ref(false)
+
+// Card web-5 slice 4: while the worker holds the note in transcribe, an
+// append would only earn a 409 (internal/api/server.go), so the editor
+// stays closed and says why. Failed is terminal, not in flight.
+const transcriptionInFlight = computed(() => {
+  const n = note.value
+  if (!n) return false
+  return (
+    n.processing.step === 'transcribe' &&
+    (n.processing.status === 'pending' || n.processing.status === 'running')
+  )
+})
 
 watch(poll.note, (fresh) => {
   if (!fresh) return
@@ -206,6 +218,7 @@ function closeEdit(): void {
 }
 
 function toggleEdit(): void {
+  if (transcriptionInFlight.value) return
   if (editing.value) closeEdit()
   else openEdit()
 }
@@ -347,7 +360,13 @@ async function confirmDelete(): Promise<void> {
         <time data-testid="note-modified" :datetime="note.modified">{{ note.modified }}</time>
         <ElButton data-testid="reload-button" size="small" @click="load">Reload</ElButton>
         <ElButton data-testid="back-button" size="small" @click="back">Back</ElButton>
-        <ElButton data-testid="edit-toggle" size="small" @click="toggleEdit">
+        <ElButton
+          data-testid="edit-toggle"
+          size="small"
+          :disabled="transcriptionInFlight"
+          :title="transcriptionInFlight ? 'transcription in flight' : undefined"
+          @click="toggleEdit"
+        >
           {{ editing ? 'Close editor' : 'Edit' }}
         </ElButton>
         <ElButton data-testid="delete-button" size="small" type="danger" @click="deleteVisible = true">
@@ -363,8 +382,11 @@ async function confirmDelete(): Promise<void> {
         <pre v-if="note.processing.last_error" data-testid="proc-error" class="pre-wrap">
 {{ note.processing.last_error }}</pre
         >
+        <span v-if="transcriptionInFlight" data-testid="inflight-hint" class="inflight-hint">
+          transcription in flight
+        </span>
       </section>
-      <section v-if="editing" data-testid="edit-form" class="edit-form">
+      <section v-if="editing && !transcriptionInFlight" data-testid="edit-form" class="edit-form">
         <ElSelect v-model="entryId" data-testid="entry-select" class="entry-picker">
           <ElOption
             v-for="entry in note.entries"
@@ -462,6 +484,9 @@ async function confirmDelete(): Promise<void> {
   word-break: break-word;
   font: inherit;
   margin: 0;
+}
+.inflight-hint {
+  color: var(--el-color-warning);
 }
 .timeline {
   list-style: none;

@@ -10,7 +10,7 @@ import type { ProcStep, SourceKind } from '@/api/types'
 
 const props = defineProps<{
   sourceKind: SourceKind
-  processing: { step: ProcStep; status: string; last_error?: string | null }
+  processing: { step: ProcStep; status: string; retry_count?: number; last_error?: string | null }
 }>()
 
 // Row summaries carry no last_error (list responses omit it); full notes do.
@@ -20,9 +20,11 @@ const text = computed(() => {
   const { step, status } = props.processing
   if (step === 'none') return null
   if (status === 'failed') {
+    // Card web-5 slice 4: an honest failure names the error and the retries.
+    const retries = props.processing.retry_count ? ` (retry ${props.processing.retry_count})` : ''
     const err = props.processing.last_error
-    if (!err) return 'failed'
-    return `failed: ${err.length > ERROR_PREVIEW ? `${err.slice(0, ERROR_PREVIEW)}…` : err}`
+    if (!err) return `failed${retries}`
+    return `failed: ${err.length > ERROR_PREVIEW ? `${err.slice(0, ERROR_PREVIEW)}…` : err}${retries}`
   }
   if (props.sourceKind === 'audio' && step === 'transcribe') {
     if (status === 'pending') return 'queued'

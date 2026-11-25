@@ -47,6 +47,39 @@ describe('ProcessingBadge', () => {
     expect(el.attributes('title')).toBe(`failed: ${err}`)
   })
 
+  it('failed carries the retry_count when retries happened (card web-5 slice 4)', () => {
+    const wrapper = mount(ProcessingBadge, {
+      props: {
+        sourceKind: 'audio',
+        processing: {
+          step: 'transcribe',
+          status: 'failed',
+          retry_count: 3,
+          last_error: 'HTTP 500 from whisper',
+        },
+      },
+    })
+    const el = badge(wrapper)
+    expect(el.text()).toBe('failed: HTTP 500 from whisper (retry 3)')
+    // The title still names the error in full.
+    expect(el.attributes('title')).toBe('failed: HTTP 500 from whisper')
+  })
+
+  it('failed with zero retries says nothing about retries', () => {
+    const wrapper = mount(ProcessingBadge, {
+      props: {
+        sourceKind: 'audio',
+        processing: {
+          step: 'transcribe',
+          status: 'failed',
+          retry_count: 0,
+          last_error: 'HTTP 500 from whisper',
+        },
+      },
+    })
+    expect(badge(wrapper).text()).toBe('failed: HTTP 500 from whisper')
+  })
+
   it('failed with no recorded error still says failed', () => {
     expect(badge(mountBadge('audio', 'extract', 'failed')).text()).toBe('failed')
   })

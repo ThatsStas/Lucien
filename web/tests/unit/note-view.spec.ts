@@ -720,3 +720,80 @@ describe('NoteView transcription polling (card web-5 slice 3)', () => {
     wrapper.unmount()
   })
 })
+
+describe('NoteView in-flight guard (card web-5 slice 4)', () => {
+  const runningAudio = (): Note =>
+    makeNote({
+      source: { kind: 'audio', url: null },
+      entries: [{ id: 1, ts: '2026-11-07T10:00:00Z', kind: 'text', text: 'dictation' }],
+      processing: {
+        step: 'transcribe',
+        status: 'running',
+        retry_count: 0,
+        next_retry_at: null,
+        last_error: null,
+      },
+    })
+
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+
+  it('disables the editor with the in-flight hint while transcribe runs', async () => {
+    const wrapper = await mountView(makeApi(runningAudio()))
+    const toggle = wrapper.get('[data-testid="edit-toggle"]')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('title')).toContain('transcription in flight')
+    expect(wrapper.get('[data-testid="inflight-hint"]').text()).toContain('transcription in flight')
+    // Clicking the (disabled-state) control cannot open the editor either.
+    await toggle.trigger('click')
+    expect(wrapper.find('[data-testid="edit-form"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('the e key stays inert while the transcription is in flight', async () => {
+    const detach = attachAppKeymap()
+    const wrapper = await mountView(makeApi(runningAudio()))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e' }))
+    await flush()
+    expect(wrapper.find('[data-testid="edit-form"]').exists()).toBe(false)
+    wrapper.unmount()
+    detach()
+  })
+
+  it('the editor unlocks once the poll settles the note', async () => {
+    pollSpy.note.value = null
+    const wrapper = await mountView(makeApi(runningAudio()))
+    pollSpy.note.value = makeNote({
+      source: { kind: 'audio', url: null },
+      entries: [
+        { id: 1, ts: '2026-11-07T10:00:00Z', kind: 'text', text: 'dictation' },
+        { id: 2, ts: '2026-11-07T12:30:00Z', kind: 'transcript', text: 'stub transcript' },
+      ],
+      processing: { step: 'tag', status: 'pending', retry_count: 0, next_retry_at: null, last_error: null },
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="inflight-hint"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="edit-toggle"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="edit-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="edit-form"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('a failed note keeps a readable error and offers no retry button', async () => {
+    const longError = 'HTTP 500: whisper returned {"detail":"stub internal error"}'
+    const wrapper = await mountView(
+      makeApi(
+        makeNote({
+          source: { kind: 'audio', url: null },
+          processing: { step: 'transcribe', status: 'failed', retry_count: 4, next_retry_at: null, last_error: longError },
+        }),
+      ),
+    )
+    // Verbatim on the detail panel, retries visible, no retry affordance.
+    expect(wrapper.get('[data-testid="proc-error"]').element.textContent?.trim()).toBe(longError)
+    expect(wrapper.get('[data-testid="proc-retries"]').text()).toBe('4')
+    expect(wrapper.findAll('button').some((b) => /retry/i.test(b.text()))).toBe(false)
+    // Failed is terminal for the UI: the editor is not blocked by the guard.
+    expect(wrapper.get('[data-testid="edit-toggle"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+})
