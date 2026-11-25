@@ -11,6 +11,7 @@ import NoteList from '@/components/NoteList.vue'
 import SearchInput from '@/components/SearchInput.vue'
 import StateFilter from '@/components/StateFilter.vue'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog.vue'
+import UploadButton from '@/components/UploadButton.vue'
 import { useAppApi } from '@/api/app-api'
 import { ApiError } from '@/api/client'
 import { useNoteList } from '@/composables/useNoteList'
@@ -109,6 +110,7 @@ useKeys({
       <ElButton data-testid="new-note-button" type="primary" @click="dialogVisible = true">
         New note
       </ElButton>
+      <UploadButton :offline="list.offline.value" @created="list.refresh()" />
     </div>
     <NoteList
       :rows="list.rows.value"
