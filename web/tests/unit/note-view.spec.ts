@@ -2,9 +2,9 @@
 // The Api is injected as a prop so no test touches the network, and
 // vue-router is mocked so navigation assertions stay cheap.
 
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { ElInputNumber, ElOption, ElSelect, ElTag } from 'element-plus'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, type Api } from '@/api/client'
 import type { Note, Patch, PatchResult, TagCount, TagListResult } from '@/api/types'
@@ -26,7 +26,39 @@ vi.mock('element-plus', async (importOriginal) => {
   return { ...original, ElMessage: (opts: unknown) => toast(opts) }
 })
 
+// The polling loop itself has its own spec (use-poll-note.spec.ts); here the
+// view must be judged on when it starts the poll and what it does with the
+// composable's note stream — so the composable is replaced by a controllable
+// stub that records call-site opts and exposes the note ref.
+const pollSpy = vi.hoisted(() => ({
+  start: vi.fn<() => void>(),
+  stop: vi.fn<() => void>(),
+  captured: [] as Array<{ getId: () => string; opts: unknown }>,
+  note: null as unknown as { value: unknown },
+  timedOut: null as unknown as { value: boolean },
+  polling: null as unknown as { value: boolean },
+}))
+
+vi.mock('@/composables/usePollNote', async () => {
+  const { ref } = await import('vue')
+  const note = ref<unknown>(null)
+  const timedOut = ref(false)
+  const polling = ref(false)
+  Object.assign(pollSpy, { note, timedOut, polling })
+  return {
+    usePollNote: (_api: unknown, getId: () => string, opts: unknown) => {
+      pollSpy.captured.push({ getId, opts })
+      return { note, timedOut, polling, start: pollSpy.start, stop: pollSpy.stop }
+    },
+  }
+})
+
 import NoteView from '@/views/NoteView.vue'
+
+// Every mounted NoteView registers watchers on the shared stubbed poll ref;
+// without unmounting between tests, old instances would answer poll updates
+// that belong to the current one.
+enableAutoUnmount(afterEach)
 
 function makeNote(over: Partial<Note> = {}): Note {
   return {
@@ -580,5 +612,111 @@ describe('edit mode', () => {
     expect(push).not.toHaveBeenCalled()
     wrapper.unmount()
     detach()
+  })
+})
+
+function toastCount(match: string): number {
+  return toast.mock.calls.filter((call) =>
+    JSON.stringify(call[0])?.includes(match),
+  ).length
+}
+
+describe('NoteView transcription polling (card web-5 slice 3)', () => {
+  const proc = (
+    step: string,
+    status: string,
+    retry_count = 0,
+    last_error: string | null = null,
+  ): Note['processing'] => ({ step, status, retry_count, next_retry_at: null, last_error }) as Note['processing']
+
+  function audioRunning(): Note {
+    return makeNote({
+      source: { kind: 'audio', url: null },
+      entries: [{ id: 1, ts: '2026-11-07T10:00:00Z', kind: 'text', text: 'dictation' }],
+      processing: proc('transcribe', 'pending'),
+    })
+  }
+
+  function audioSettled(over: Partial<Note> = {}): Note {
+    return makeNote({
+      source: { kind: 'audio', url: null },
+      entries: [
+        { id: 1, ts: '2026-11-07T10:00:00Z', kind: 'text', text: 'dictation' },
+        { id: 2, ts: '2026-11-07T12:30:00Z', kind: 'transcript', text: 'stub transcript' },
+      ],
+      processing: proc('tag', 'pending'),
+      ...over,
+    })
+  }
+
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+
+  beforeEach(() => {
+    pollSpy.start.mockClear()
+    pollSpy.stop.mockClear()
+    pollSpy.captured.length = 0
+    pollSpy.note.value = null
+    pollSpy.timedOut.value = false
+    pollSpy.polling.value = false
+    toast.mockClear()
+  })
+
+  it('starts the poll for a pending transcribe note with the card rule and 120 s timeout', async () => {
+    const wrapper = await mountView(makeApi(audioRunning()))
+    expect(pollSpy.start).toHaveBeenCalledTimes(1)
+    const call = pollSpy.captured[0]!
+    expect(call.getId()).toBe('01ABC')
+    const opts = call.opts as { settled: (n: Note) => boolean; timeoutMs?: number }
+    expect(opts.timeoutMs).toBe(120_000)
+    // The card's settle rule: any step but transcribe settles; a failed
+    // transcribe only settles past the demo max_retries (30 is above it).
+    expect(opts.settled(audioRunning())).toBe(false)
+    expect(opts.settled(audioSettled())).toBe(true)
+    expect(opts.settled(makeNote({ processing: proc('transcribe', 'failed', 30, 'x') }))).toBe(true)
+    expect(opts.settled(makeNote({ processing: proc('transcribe', 'failed', 29, 'x') }))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('a poll response replaces the whole panel and announces the transcript once', async () => {
+    const wrapper = await mountView(makeApi(audioRunning()))
+    pollSpy.note.value = audioSettled({ state: 'todo', modified: '2026-11-07T14:00:00Z' })
+    await flush()
+    expect(wrapper.get('[data-testid="proc-step"]').text()).toBe('tag')
+    expect(wrapper.get('[data-testid="entry-2"]').text()).toContain('stub transcript')
+    // The whole panel: even the header select follows the polled note.
+    expect(wrapper.findComponent(ElSelect).props('modelValue')).toBe('todo')
+    expect(toastCount('transcript landed')).toBe(1)
+    // An identical repeat update stays quiet: announced exactly once.
+    pollSpy.note.value = audioSettled({ modified: '2026-11-07T14:00:01Z' })
+    await flush()
+    expect(toastCount('transcript landed')).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('does not announce a transcript that was already there before the mount', async () => {
+    const wrapper = await mountView(makeApi(audioSettled()))
+    pollSpy.note.value = audioSettled({ modified: '2026-11-07T14:00:02Z' })
+    await flush()
+    expect(toastCount('transcript landed')).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('never starts a poll for text notes', async () => {
+    const wrapper = await mountView(makeApi(makeNote()))
+    expect(pollSpy.start).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('stops any live poll before each reload', async () => {
+    const wrapper = await mountView(makeApi(audioRunning()))
+    // The mount already did one stop/start cycle; watch the reload's cycle.
+    pollSpy.stop.mockClear()
+    pollSpy.start.mockClear()
+    await wrapper.get('[data-testid="reload-button"]').trigger('click')
+    await flush()
+    expect(pollSpy.stop).toHaveBeenCalledTimes(1)
+    // ...and re-arms the poll for the still-running note.
+    expect(pollSpy.start).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 })

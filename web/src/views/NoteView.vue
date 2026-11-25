@@ -18,6 +18,7 @@ import {
 import { useAppApi } from '@/api/app-api'
 import { ApiError, type Api } from '@/api/client'
 import type { ConflictDraft, Note, State, Tag } from '@/api/types'
+import { usePollNote } from '@/composables/usePollNote'
 import { useTagVocabulary } from '@/composables/useTagVocabulary'
 import { useKeys } from '@/lib/keymap'
 import ConflictDialog from '@/components/ConflictDialog.vue'
@@ -56,14 +57,57 @@ function closeConflict(): void {
   conflictVisible.value = false
 }
 
+// Transcription polling (card web-5 slice 3). Only audio notes stuck in the
+// transcribe step poll; the settle rule is the card's, 30 being above the
+// demo config's max_retries so terminal failure stops the loop naturally.
+// Text notes rest at tag/pending forever (section 5) and must not keep a
+// timer alive — load() starts the poll only under that condition.
+const TERMINAL_RETRY_COUNT = 30
+function transcriptionSettled(n: Note): boolean {
+  return (
+    n.processing.step !== 'transcribe' ||
+    (n.processing.status === 'failed' && n.processing.retry_count >= TERMINAL_RETRY_COUNT)
+  )
+}
+const poll = usePollNote(api, () => props.id, {
+  settled: transcriptionSettled,
+  timeoutMs: 120_000,
+})
+// The transcript toast fires the moment a transcript entry first appears;
+// a note that already had one when it mounted says nothing.
+const transcriptAnnounced = ref(false)
+
+watch(poll.note, (fresh) => {
+  if (!fresh) return
+  // Whole-panel replacement: the polled document is the truth, header too.
+  note.value = fresh
+  stateDraft.value = fresh.state
+  if (fresh.entries.some((e) => e.kind === 'transcript') && !transcriptAnnounced.value) {
+    transcriptAnnounced.value = true
+    ElMessage({ message: 'transcript landed', type: 'success' })
+  }
+})
+
 async function load(): Promise<void> {
   notFound.value = false
   error.value = null
   conflictServer.value = null
   conflictVisible.value = false
+  // Never stack polls: a reload (or id change) drops the live loop first.
+  poll.stop()
   try {
     note.value = await api.getNote(props.id)
     if (note.value) stateDraft.value = note.value.state
+    transcriptAnnounced.value =
+      note.value?.entries.some((e) => e.kind === 'transcript') ?? false
+    if (
+      note.value &&
+      note.value.processing.step === 'transcribe' &&
+      (note.value.processing.status === 'pending' ||
+        note.value.processing.status === 'running')
+    ) {
+      poll.start()
+    }
   } catch (err) {
     note.value = null
     // The binary answers 400 for malformed ids and 404 for unknown ones;
