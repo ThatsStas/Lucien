@@ -1,0 +1,18 @@
+"""Bazel module for the Lucien C++ backend.
+
+Spec: docs/CPP-PORT-PLAN.md in the repository root. One directory per Go
+package, so the two trees map positionally (docs/GOTO-CXX-MAP.md tracks it).
+"""
+
+module(
+    name = "lucien_cpp",
+    version = "0.0.1",
+)
+
+# Test framework. The Go suite's 4,647 lines of behavioural spec port onto
+# GoogleTest (plan sections 2 and 3.6). Version pinned from the Bazel Central
+# Registry on 2026-12-06.
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
+
+# Bazel 9 removed the native cc rules; every BUILD file loads them from here.
+bazel_dep(name = "rules_cc", version = "0.2.29")

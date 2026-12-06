@@ -1,0 +1,21 @@
+# Language baseline: C++23 is the published standard (ISO/IEC 14882:2024).
+# C++26 failed its DIS ballot in October 2026 and is reballed; nothing in
+# this design needs it. Upgrade the flag when C++26 publishes (plan §2).
+build --cxxopt=-std=c++23
+build --host_cxxopt=-std=c++23
+
+# Warnings are errors from day one; the Go tree built vet-clean, so can this.
+build --cxxopt=-Wall
+build --cxxopt=-Wextra
+build --cxxopt=-Werror
+
+test --test_output=errors
+
+# Sanitizer configs (plan §6): TSan at every phase gate, ASan on the store
+# and worker suites.
+build:asan --copt=-fsanitize=address
+build:asan --copt=-fno-omit-frame-pointer
+build:asan --linkopt=-fsanitize=address
+build:tsan --copt=-fsanitize=thread
+build:tsan --linkopt=-fsanitize=thread
+test:asan --test_env=ASAN_OPTIONS=detect_leaks=1:halt_on_error=1

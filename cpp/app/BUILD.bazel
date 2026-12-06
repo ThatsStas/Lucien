@@ -1,0 +1,17 @@
+# Counterpart of cmd/lucien (Go): process wiring, flags, the addr= stderr
+# announcement and signal handling. Phase 4 grows this into the real main
+# (plan §3.1 and §5); the skeleton exists to prove the toolchain, the C++23
+# pin and the GoogleTest wiring.
+
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+
+cc_binary(
+    name = "lucien",
+    srcs = ["main.cc"],
+)
+
+cc_test(
+    name = "baseline_test",
+    srcs = ["baseline_test.cc"],
+    deps = ["@googletest//:gtest_main"],
+)
