@@ -18,7 +18,7 @@ This is a parity port, not a redesign. The C++ backend must be observationally i
 2. The on-disk format. Note JSON files, the SQLite index, the git history grammar and the `.trash/` layout stay byte-compatible, so existing note data migrates by pointing the new binary at the same `notes_dir`.
 3. The worker semantics. Chain positions, statuses, backoff arithmetic, retry caps and boot recovery behave exactly as `docs/DESIGN.md` sections 4 and 6 specify.
 
-Success means: the full web e2e suite passes against the C++ binary unmodified, the acceptance script in `docs/ACCEPTANCE-PHASE1.md` passes verbatim, and the Go tree is retired by Stas's decision (archive or delete).
+Success means: the full web e2e suite passes against the C++ binary, the acceptance script in `docs/ACCEPTANCE-PHASE1.md` passes verbatim, and the Go tree is retired by Stas's decision (archive or delete). The suite's specs and the frontend source never change; passing it against the C++ binary does require one opt-in harness adjustment, described in phase 4, because the committed `global-setup.ts` always rebuilds `./cmd/lucien` and overwrites `LUCIEN_E2E_BACKEND_BIN`.
 
 Scope is the implemented surface, not the full DESIGN.md ambition. The Go tree implements nine routes and the transcribe pipeline only. Link ingestion, tagging, embeddings and the related-notes endpoints are phase 2 and 3 work that does not exist yet, and per `docs/IMPLEMENTATION-FRAMEWORK.md` section 1 the port builds no speculative features. When those pipelines arrive, they arrive in C++ directly.
 
@@ -61,7 +61,7 @@ Wiring order in `main.go`, which the C++ `app/main.cc` must reproduce: load conf
 |---|---|
 | `GET /v1/health` | Public, the only unauthenticated route. Answers `{"status":"ok"}` |
 | `POST /v1/notes` | Text notes as JSON, audio notes as multipart. Link/youtube/ribbon kinds are not implemented |
-| `GET /v1/notes` | Reads exclusively from the index. Cursor pagination, filters |
+| `GET /v1/notes` | Reads exclusively from the index. Limit/offset pagination with filters; `modified_since` doubles as the sync cursor (DESIGN 5.4) |
 | `GET /v1/tags` | Aggregated tag counts, user-requested addition beyond the cards |
 | `GET /v1/notes/:id` | Truth comes from the note file, not the index |
 | `PATCH /v1/notes/:id` | Edit with optimistic concurrency, 409 on stale `base_modified` |
@@ -69,7 +69,7 @@ Wiring order in `main.go`, which the C++ `app/main.cc` must reproduce: load conf
 | `POST /v1/notes/:id/append` | Adds entries, audio appends get numbered buffers |
 | `POST /v1/admin/reindex` | Drops and rebuilds the index from files |
 
-Auth: SHA-256 of the bearer token, compared in constant time against every configured client hash with identical cost per client, so no timing signal leaks which client matched. Errors answer as `{"detail": "..."}`.
+Auth: SHA-256 of the bearer token, compared in constant time against every configured client hash with identical cost per client, so no timing signal leaks which client matched. Errors answer as `{"error": "..."}`: `jsonErr` in `internal/api/server.go` writes that key, and the frozen frontend reads it in `web/src/api/client.ts`. The `{"detail": ...}` body belongs to stub_whisper, which mimics the whisper service's own contract, not Lucien's.
 
 ### 3.3 Note JSON schema (field order matters for byte parity)
 
@@ -85,7 +85,7 @@ Serialization rules the C++ codec must replicate exactly:
 
 - ULIDs come from oklog/ulid v2 with monotonic entropy: 48-bit millisecond timestamp plus 80 bits of randomness, Crockford base32, guaranteed increasing within the same millisecond. `ulid.Parse` validates ids at the store boundary.
 - Writes are atomic: create a temp file in the target directory, write, `Sync` the file, rename over the target, `Sync` the directory.
-- Git is invoked as a CLI: `git -C <notes_dir> <args>`. Commit messages follow the DESIGN.md section 10 grammar (`add note <id>`, `append <id>`, `transcribe <id>`, `tag <id>`, `edit <id>`, `state <id> <new>`, `delete <id>`, `resave <id>`). Bookkeeping never commits.
+- Git is invoked as a CLI: `git -C <notes_dir> <args>`. Six commit forms come out of the Go tree: `add note <id>`, `append <id>`, `edit <id>`, `state <id> <new>`, `delete <id>`, `transcribe <id>`. DESIGN.md section 10 lists three more (`tag <id>`, `resave <id>`, `merge <id> <others>`) for pipelines that do not exist yet; the port reproduces the six producible forms and adopts the rest as those pipelines land. Bookkeeping never commits.
 - The store itself holds no lock in Go; serialization rests on atomic renames and git's own index lock, and concurrent creates are documented as racing. The C++ port adds one explicit `std::mutex` around store operations. This is a deliberate strengthening, invisible at the contract level, and it makes the ThreadSanitizer story tractable.
 
 ### 3.5 Config knobs
@@ -108,7 +108,7 @@ Names, defaults and validation messages port one to one from `internal/config/co
 | `tests/system/logging_test.go` | 143 | logging assertions, phase 5 |
 | `cmd/lucien/main_test.go` | 80 | `app/` wiring tests, phase 4 |
 
-Plus the untouched Playwright suite in `web/tests/e2e/` as the contract gate, and `tests/internal/testutil` helpers that get C++ equivalents in `testing/`.
+Plus the Playwright suite in `web/tests/e2e/` as the contract gate (its specs stay untouched; phase 4 adds one opt-in branch to `global-setup.ts` so the harness can run against a preset backend binary), and `tests/internal/testutil` helpers that get C++ equivalents in `testing/`.
 
 ## 4. Target layout
 
@@ -175,11 +175,11 @@ Gate: index suite green; FTS query results match the Go queries on the same corp
 
 ### Phase 4: API (8-10 slices)
 
-httplib listener honoring the `addr=` stderr contract and the 10-second header timeout. Route table and auth middleware replicating the constant-time SHA-256 comparison. Handlers for the nine implemented routes, the `{"detail": ...}` error envelope, multipart upload with the size cap plus margin and the format whitelist (413 and 415 mappings), PATCH concurrency with 409, and graceful shutdown in the main.go order.
+httplib listener honoring the `addr=` stderr contract and the 10-second header timeout. Route table and auth middleware replicating the constant-time SHA-256 comparison. Handlers for the nine implemented routes, the `{"error": ...}` envelope, multipart upload with the size cap plus margin and the format whitelist (413 and 415 mappings), PATCH concurrency with 409, and graceful shutdown in the main.go order.
 
-Port `tests/api/api_test.go` (405), `tests/system/api_test.go` (761) and `main_test.go` (80). Point the existing Playwright harness at the C++ binary via `LUCIEN_E2E_BACKEND_BIN`; `web/` itself stays untouched.
+Port `tests/api/api_test.go` (405), `tests/system/api_test.go` (761) and `main_test.go` (80). Point the Playwright harness at the C++ binary. The committed `global-setup.ts` builds `./cmd/lucien` unconditionally and overwrites `LUCIEN_E2E_BACKEND_BIN`, so phase 4 includes one minimal `web/` change: `global-setup.ts` uses a preset `LUCIEN_E2E_BACKEND_BIN` when one is exported and otherwise keeps building the Go backend, preserving the default behavior. Specs, fixtures and frontend source stay untouched.
 
-Gate: API and system suites green; the committed web e2e specs (list, detail, edit, health) pass against the C++ backend.
+Gate: API and system suites green; the full committed Playwright suite (detail, edit, health, list, settings, vue) passes against the C++ backend through the preset-binary branch of `global-setup.ts`.
 
 ### Phase 5: Worker, whisper adapter, stub port (6-8 slices)
 
@@ -203,7 +203,7 @@ Four independent instruments, each catching what the others cannot:
 
 1. Ported unit suites (GoogleTest) catch intra-module regressions, slice by slice.
 2. Golden-file byte comparisons catch serialization drift that unit tests written after the fact would bless.
-3. The untouched Playwright suite catches contract drift at the only boundary consumers cross.
+3. The Playwright suite, whose specs stay untouched, catches contract drift at the only boundary consumers cross.
 4. AddressSanitizer and ThreadSanitizer Bazel configs catch the memory and data-race classes Go's runtime made impossible to introduce and C++ makes easy. TSan runs at every phase gate; ASan runs on the store and worker suites.
 
 Determinism rules carry over unchanged: no live network in tests, fixed harness ports, temp directories for all state, fake clocks for scheduling tests.
