@@ -156,6 +156,8 @@ Gate: `bazel build //...` and `bazel test //...` green; map doc and corpus commi
 
 Port the note schema types with their validation rules, the monotonic ULID generator and parser, and the TOML config loader with defaults and validation messages matching `config.go`. Port `config_test.go` (197 lines) slice by slice; add ULID ordering and collision tests.
 
+One deliberate deviation: the Go store gates ids through oklog's NON-strict `Parse`, which checks only the length and that the first character is at most '7' and silently decodes invalid characters as 0xFF. The C++ `ulid::Parse` validates every character instead (oklog `ParseStrict` semantics, including its acceptance of lowercase), because ids become filenames and the C++ router's path handling differs from Go's. Reported to Stas 2026-12-06; reverting to byte-identical laxness would be a one-function change if he prefers it.
+
 Gate: config and domain suites green.
 
 ### Phase 2: Note store (8-10 slices, the largest)

@@ -41,7 +41,7 @@ branch `cpp-port`, commit `953484a`.
 | `internal/worker/worker.go` | 468 | `cpp/worker` | phase 5 | 4, 6, 7.1 | chain runner, backoff, wake, boot reset |
 | `internal/api/server.go` | 765 | `cpp/api` | phase 4 | 5 | routing, bearer auth, nine handlers, multipart upload |
 | `tests/stubs/stub_whisper/main.go` | 196 | `cpp/testing/stub_whisper` | phase 5 | 13 | fake whisper server: modes ok, error500, error422, refuse, delay |
-| (dependency `oklog/ulid/v2`) | n/a | `cpp/ulid` | phase 1 | 3.1 | monotonic ULID generator and parser |
+| (dependency `oklog/ulid/v2`) | n/a | `cpp/ulid` | landed | 3.1 | monotonic ULID generator and parser; `Parse` validates strictly by design (oklog ParseStrict semantics) where the Go store's gate call is non-strict, see `ulid.h` |
 | `tests/internal/testutil/testutil.go` | 177 | `cpp/testing` | phases 1-5 | 13 | shared test helpers |
 
 The whisper adapter itself lives inside `internal/worker/worker.go` today

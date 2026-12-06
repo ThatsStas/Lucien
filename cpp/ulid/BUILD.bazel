@@ -1,0 +1,20 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Counterpart of the oklog/ulid/v2 dependency the Go store leans on
+# (store.go newID and the Read gate). Parse deviates from oklog's
+# non-strict Parse on purpose; ulid.h documents why.
+
+cc_library(
+    name = "ulid",
+    srcs = ["ulid.cc"],
+    hdrs = ["ulid.h"],
+)
+
+cc_test(
+    name = "ulid_test",
+    srcs = ["ulid_test.cc"],
+    deps = [
+        ":ulid",
+        "@googletest//:gtest_main",
+    ],
+)
