@@ -1,0 +1,35 @@
+{
+  "id": "01M95ZN665YPY6Q8YG9TYE50WT",
+  "created": "2026-12-06T15:30:44Z",
+  "modified": "2026-12-06T15:30:44Z",
+  "state": "inbox",
+  "state_changed_at": "2026-12-06T15:30:44Z",
+  "tags": [],
+  "priority": 0,
+  "source": {
+    "kind": "text",
+    "url": null
+  },
+  "entries": [
+    {
+      "id": 1,
+      "ts": "2026-12-06T15:30:44Z",
+      "kind": "text",
+      "text": "golden note destined for trash"
+    }
+  ],
+  "processing": {
+    "step": "tag",
+    "status": "pending",
+    "retry_count": 0,
+    "next_retry_at": null,
+    "last_error": null
+  },
+  "remind_at": null,
+  "defer_until": null,
+  "dedup": {
+    "url_hash": null,
+    "content_hash": "sha256:1c054300b04d38104395ae6e24e075c7c8f7e64092c101e853eb85e922f4f82f",
+    "resaved": []
+  }
+}

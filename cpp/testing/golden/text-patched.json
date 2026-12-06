@@ -1,0 +1,40 @@
+{
+  "id": "01M95ZN65D68M5XCW3W8PD9TB6",
+  "created": "2026-12-06T15:30:44Z",
+  "modified": "2026-12-06T15:30:44Z",
+  "state": "inbox",
+  "state_changed_at": "2026-12-06T15:30:44Z",
+  "tags": [
+    {
+      "name": "golden",
+      "by": "human"
+    }
+  ],
+  "priority": 3,
+  "source": {
+    "kind": "text",
+    "url": null
+  },
+  "entries": [
+    {
+      "id": 1,
+      "ts": "2026-12-06T15:30:44Z",
+      "kind": "text",
+      "text": "golden tagged text note"
+    }
+  ],
+  "processing": {
+    "step": "tag",
+    "status": "pending",
+    "retry_count": 0,
+    "next_retry_at": null,
+    "last_error": null
+  },
+  "remind_at": null,
+  "defer_until": null,
+  "dedup": {
+    "url_hash": null,
+    "content_hash": "sha256:f04ed8a1fc655919770c0d9c9c38b0f61a7c868527bbe0ed310dbc76ec18747d",
+    "resaved": []
+  }
+}

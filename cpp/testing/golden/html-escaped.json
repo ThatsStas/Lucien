@@ -1,0 +1,35 @@
+{
+  "id": "01M95ZN66MEHTEY636PG197EVP",
+  "created": "2026-12-06T15:30:44Z",
+  "modified": "2026-12-06T15:30:44Z",
+  "state": "inbox",
+  "state_changed_at": "2026-12-06T15:30:44Z",
+  "tags": [],
+  "priority": 0,
+  "source": {
+    "kind": "text",
+    "url": null
+  },
+  "entries": [
+    {
+      "id": 1,
+      "ts": "2026-12-06T15:30:44Z",
+      "kind": "text",
+      "text": "golden html note: a\u003cb \u0026 c\u003ed \"quoted\" éè"
+    }
+  ],
+  "processing": {
+    "step": "tag",
+    "status": "pending",
+    "retry_count": 0,
+    "next_retry_at": null,
+    "last_error": null
+  },
+  "remind_at": null,
+  "defer_until": null,
+  "dedup": {
+    "url_hash": null,
+    "content_hash": "sha256:addffa4e667b694f33dffbd2e7c942a47b1b3313ee30ff1d8c05e25295fa2fdc",
+    "resaved": []
+  }
+}

@@ -122,6 +122,10 @@ to `global-setup.ts` so the harness can run against a preset
 parked `upload.spec.ts` (uncommitted, two of four acceptances failing) is
 plan section 7 item 3.
 
+Corpus tooling: `tests/golden/main.go` regenerates the byte-parity corpus in
+`cpp/testing/golden/` (plan phase 0) through the real store and worker; it
+retires with the Go tree.
+
 ## Seams that must not drift
 
 These are the interfaces where the two implementations interact with things
@@ -143,10 +147,13 @@ outside their own module; the port reproduces each behavior exactly.
    maps (413, 415, 409, 401, 404) must survive the port under the same key.
    Beware: `{"detail": ...}` is stub_whisper's body, which mimics the whisper
    service's contract, not Lucien's.
-5. **JSON wire quirks.** RFC 3339 nano timestamps with stripped trailing
-   zeros, explicit nulls for unset optionals, null versus empty-slice
-   distinction, Go struct field order. Plan section 3.3 lists them; the
-   golden corpus in `cpp/testing/golden/` (plan Phase 0) pins them.
+5. **JSON wire quirks.** Whole-second RFC 3339 `Z` timestamps (the store
+   truncates every clock; nano-stripping is a defensive rule), explicit nulls
+   for unset optionals, `[]` for allocated-but-empty collections
+   (store-produced files never carry null collections), Go struct field
+   order, and Go's HTML escaping of `<`, `>`, `&`. Plan section 3.3 lists
+   them; the golden corpus in `cpp/testing/golden/` (plan Phase 0) pins the
+   reachable ones.
 6. **Git commit grammar.** One commit per content mutation. The forms the
    Go tree produces are six: `add note <id>`, `append <id>`, `edit <id>`,
    `state <id> <new>`, `delete <id>`, `transcribe <id>`. DESIGN 10 also names

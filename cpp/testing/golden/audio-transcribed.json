@@ -1,0 +1,35 @@
+{
+  "id": "01M95ZN670W8Z678E3W0B9M2BG",
+  "created": "2026-12-06T15:30:44Z",
+  "modified": "2026-12-06T15:30:44Z",
+  "state": "inbox",
+  "state_changed_at": "2026-12-06T15:30:44Z",
+  "tags": [],
+  "priority": 0,
+  "source": {
+    "kind": "audio",
+    "url": null
+  },
+  "entries": [
+    {
+      "id": 1,
+      "ts": "2026-12-06T15:30:44Z",
+      "kind": "transcript",
+      "text": "stub transcript"
+    }
+  ],
+  "processing": {
+    "step": "tag",
+    "status": "pending",
+    "retry_count": 0,
+    "next_retry_at": null,
+    "last_error": null
+  },
+  "remind_at": null,
+  "defer_until": null,
+  "dedup": {
+    "url_hash": null,
+    "content_hash": "sha256:66e7602f5cb032beff4e0bac9438c85045cb8e7d88af18d2e79c675d10456e06",
+    "resaved": []
+  }
+}
