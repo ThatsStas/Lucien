@@ -1,0 +1,20 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Counterpart of internal/notestore/note.go: the note schema types, the
+# chain table and the validation rules (DESIGN.md 3.2 and 4). ContentHash
+# lands with the store slice that introduces sha256 (plan phase 2).
+
+cc_library(
+    name = "domain",
+    srcs = ["note.cc"],
+    hdrs = ["note.h"],
+)
+
+cc_test(
+    name = "note_test",
+    srcs = ["note_test.cc"],
+    deps = [
+        ":domain",
+        "@googletest//:gtest_main",
+    ],
+)
