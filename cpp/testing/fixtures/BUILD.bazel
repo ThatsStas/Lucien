@@ -1,0 +1,8 @@
+# Fixtures consumed by C++ tests as data dependencies. See README.md for
+# the sync duty owed to the repo-root originals.
+
+filegroup(
+    name = "config_example",
+    srcs = ["config.example.toml"],
+    visibility = ["//visibility:public"],
+)

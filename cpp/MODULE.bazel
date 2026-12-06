@@ -14,5 +14,10 @@ module(
 # Registry on 2026-12-06.
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
 
+# TOML config parsing, the counterpart of BurntSushi/toml in the Go loader
+# (plan section 2). Header-only; exceptions on by default, which the config
+# loader translates into its "config: parse: ..." errors.
+bazel_dep(name = "tomlplusplus", version = "3.4.0.bcr.1")
+
 # Bazel 9 removed the native cc rules; every BUILD file loads them from here.
 bazel_dep(name = "rules_cc", version = "0.2.29")

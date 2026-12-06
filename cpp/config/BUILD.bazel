@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Counterpart of internal/config (config.go): TOML decode, defaults,
+# validation. toml++ plays the BurntSushi/toml role; the loader translates
+# its parse_error into the Go loader's "config: parse: ..." envelope.
+
+cc_library(
+    name = "config",
+    srcs = ["config.cc"],
+    hdrs = ["config.h"],
+    deps = ["@tomlplusplus//:toml++"],
+)
+
+cc_test(
+    name = "config_test",
+    srcs = ["config_test.cc"],
+    data = ["//testing/fixtures:config_example"],
+    deps = [
+        ":config",
+        "@googletest//:gtest_main",
+    ],
+)
