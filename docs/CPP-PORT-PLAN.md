@@ -73,13 +73,14 @@ Auth: SHA-256 of the bearer token, compared in constant time against every confi
 
 ### 3.3 Note JSON schema (field order matters for byte parity)
 
-Top level, in Go struct order: `id`, `created`, `modified`, `state`, `state_changed_at`, `tags`, `priority`, `source`, `entries`, `processing`, `remind_at`, `defer_until`, `dedup`. Nested: `source` is `{name, by, kind, url}`; each entry is `{id, ts, kind, text}`; `processing` is `{step, status, retry_count, next_retry_at, last_error}`; `dedup` is `{url_hash, content_hash, resaved}`.
+Top level, in Go struct order: `id`, `created`, `modified`, `state`, `state_changed_at`, `tags`, `priority`, `source`, `entries`, `processing`, `remind_at`, `defer_until`, `dedup`. Nested: `tags` is an array of `{name, by}` objects; `source` is `{kind, url}`; each entry is `{id, ts, kind, text}`; `processing` is `{step, status, retry_count, next_retry_at, last_error}`; `dedup` is `{url_hash, content_hash, resaved}`.
 
 Serialization rules the C++ codec must replicate exactly:
 
-- Timestamps are `time.Time`, which Go encodes as RFC 3339 with nanoseconds, trailing zeros of the fraction stripped. Whole-second times have no fraction at all. The C++ formatter must mimic this quirk; golden files pin it.
+- Timestamps are `time.Time`. The store truncates every clock value to the second, so store-produced files always carry whole-second RFC 3339 `Z` stamps and the golden corpus pins that. If a fractional timestamp ever appears (hand-edited files, future code), Go's encoder strips trailing zeros of the fraction; the C++ formatter must mimic that as a defensive rule the corpus cannot exercise.
 - Nullable fields (`remind_at`, `defer_until`, `url`, `url_hash`, `next_retry_at`, `last_error`) are Go pointers, encoded as `null` when unset. None of these tags carries `omitempty`, so the JSON always spells the null out. The C++ codec uses `std::optional` and must reproduce that.
-- Nil slices encode as `null`, allocated-but-empty slices as `[]`. The distinction is observable; goldens pin it.
+- Allocated-but-empty slices encode as `[]`. Every store write path allocates or guards the collections, so store-produced files never carry null collections; the goldens pin the `[]` side. Go's nil-slice-to-`null` encoding stays a defensive rule for hand-made files.
+- Go's encoder escapes `<`, `>` and `&` as `\u003c`, `\u003e` and `\u0026` (and U+2028/U+2029 likewise); nlohmann/json emits them raw by default. The codec must reproduce Go's escaping, and `html-escaped.json` pins it. Non-ASCII passes through as UTF-8.
 
 ### 3.4 Identifiers and durability
 
@@ -147,7 +148,7 @@ Every phase follows the framework loop: one vertical slice at a time, RED test f
 
 Stand up `cpp/` with MODULE.bazel, `.bazelrc` (c++23, `-Wall -Wextra -Werror`, asan and tsan configs), a hello `cc_test`, and the `docs/GOTO-CXX-MAP.md` living map that grows with every phase.
 
-Before the Go tree retires, capture the golden corpus: run the Go backend once against a throwaway config and stub, produce one text note, one audio note with a transcript entry, one patched note and one trashed note, and copy their JSON files into `cpp/testing/golden/`. These files are the byte-parity evidence for phase 2 and the only sanctioned use of the Go binary in the whole port.
+Before the Go tree retires, capture the golden corpus: `tests/golden/main.go` is the recipe of record. It drives the real store and worker in-process (the store is the only writer of note files, DESIGN 2), reads the audio fixture from disk and runs `stub_whisper` on loopback, and produces five scenarios: an untouched text note, a tagged and patched text note, a text note pinning Go's HTML escaping, an audio note with a transcript entry, and a trashed note. Their JSON files land in `cpp/testing/golden/`. These files are the byte-parity evidence for phase 2 and the only sanctioned use of the Go tree in the whole port.
 
 Gate: `bazel build //...` and `bazel test //...` green; map doc and corpus committed.
 
@@ -159,7 +160,7 @@ Gate: config and domain suites green.
 
 ### Phase 2: Note store (8-10 slices, the largest)
 
-The JSON codec first, driven by the golden corpus: ordered-object output in Go struct order, the RFC 3339 nano formatter with stripped trailing zeros, explicit nulls for unset optionals, and the null-versus-empty-slice distinction. Then atomic writes (temp file, fsync, rename, directory fsync), the git executor with the commit-message grammar, `Init` bootstrapping the notes repo, trash moves and retention GC, dedup hashing, and the two callbacks the index and worker subscribe to. The store mutex lands here.
+The JSON codec first, driven by the golden corpus: ordered-object output in Go struct order, whole-second RFC 3339 `Z` stamps, explicit nulls for unset optionals, `[]` for empty collections, and Go's HTML escaping of `<`, `>`, `&`. Nano-stripping and null-collection encoding stay defensive rules the corpus cannot exercise. Then atomic writes (temp file, fsync, rename, directory fsync), the git executor with the commit-message grammar, `Init` bootstrapping the notes repo, trash moves and retention GC, dedup hashing, and the two callbacks the index and worker subscribe to. The store mutex lands here.
 
 Port `store_test.go` (878 lines) and `git_test.go` (301 lines) incrementally. The decisive test: read every golden file, re-serialize, compare bytes.
 
