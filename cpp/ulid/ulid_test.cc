@@ -206,7 +206,7 @@ TEST(Monotonic, IncTwoAlwaysAddsTwo) {
 
 TEST(DefaultInc, MatchesMathMaxUint32) {
     // oklog assigns math.MaxUint32 when inc == 0; the constant must not
-    // drift (round-1 review caught 0xFFFFFFFB shipping here).
+    // drift.
     EXPECT_EQ(kDefaultInc, 0xFFFFFFFFULL);
 }
 

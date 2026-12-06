@@ -392,7 +392,7 @@ TEST_F(ConfigTest, TypeMismatchSurfacesAsParseError) {
     EXPECT_ERR_STARTS_WITH(r2.error(), "config: parse:");
 
     // toml++'s value<int64_t>() coerces bool to int; the loader's kind
-    // check must reject it the way BurntSushi does (review round 1).
+    // check must reject it the way BurntSushi does.
     std::string src3 = ValidToml();
     const auto needle3 = "whisper_url = \"http://127.0.0.1:9001/v1/audio/transcriptions\"";
     const auto pos3 = src3.find(needle3);
