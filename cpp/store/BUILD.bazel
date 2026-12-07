@@ -29,6 +29,9 @@ cc_test(
 cc_library(
     name = "errors",
     hdrs = ["errors.h"],
+    deps = [
+        "//domain:domain",
+    ],
     visibility = ["//visibility:public"],
 )
 

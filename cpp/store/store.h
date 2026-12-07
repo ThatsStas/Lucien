@@ -10,10 +10,10 @@
 // Slice 2.2 scope: Init, Create, Read, All, the persist side-effect order
 // (DESIGN.md 2), the Vcs/Index seams with recording doubles, and the
 // clock/wake hooks; slice 2.3 added the append family (AppendText /
-// AppendAudio). Later phase-2 slices land edit/delete/claim/trash/git.
-// LOGGING IS DEFERRED with the git executor: with NullVcs the
-// Go "note committed" log line would claim a commit that never ran, so
-// the line lands when commits become real.
+// AppendAudio); slice 2.4 added Edit/Patch. Later phase-2 slices land
+// delete/claim/trash/git. LOGGING IS DEFERRED with the git executor: with
+// NullVcs the Go "note committed" log line would claim a commit that
+// never ran, so the line lands when commits become real.
 //
 // Carried disclosures: the Read gate uses the STRICT ulid::Parse (recorded
 // in ulid.h and the plan); IO error text is the flattened errno reason
@@ -122,6 +122,27 @@ struct AllResult {
     std::vector<std::string> errors;
 };
 
+// EntryEdit mirrors store.go:279-282: rewrite one entry's text in place.
+struct EntryEdit {
+    int id = 0;
+    std::string text;
+};
+
+// Patch carries the mutable fields of PATCH /v1/notes/:id (DESIGN.md 5.7,
+// store.go:287-296). A disengaged optional means "leave alone"; the
+// Set* flags distinguish "clear to null" from "absent" for the nullable
+// timestamps.
+struct Patch {
+    std::optional<std::string> state;
+    std::optional<std::vector<domain::Tag>> tags;
+    std::optional<int> priority;
+    bool set_remind_at = false;
+    std::optional<Clock::time_point> remind_at;
+    bool set_defer_until = false;
+    std::optional<Clock::time_point> defer_until;
+    std::optional<EntryEdit> entry_edit;
+};
+
 class Store {
   public:
     Store(std::filesystem::path dir, Vcs& vcs, Index& idx);
@@ -157,6 +178,15 @@ class Store {
     std::expected<domain::Note, StoreError> AppendAudio(
         const std::string& id, std::span<const std::byte> audio,
         std::string_view ext);
+
+    // Applies a patch after the base_modified concurrency check
+    // (DESIGN.md 5.7, store.go:302). On mismatch the error carries the
+    // FULL current note in StoreError::context so the API can answer 409
+    // with it. A content-equal patch is a no-op: no persist, no commit,
+    // no wake. Edits never fire the worker wake hook.
+    std::expected<domain::Note, StoreError> Edit(
+        const std::string& id, const Patch& p,
+        Clock::time_point base_modified);
 
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and

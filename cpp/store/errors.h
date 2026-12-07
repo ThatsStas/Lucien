@@ -9,7 +9,10 @@
 #ifndef LUCIEN_STORE_ERRORS_H
 #define LUCIEN_STORE_ERRORS_H
 
+#include <optional>
 #include <string>
+
+#include "domain/note.h"
 
 namespace lucien::store {
 
@@ -28,6 +31,13 @@ enum class StoreErrorKind {
 struct StoreError {
     StoreErrorKind kind;
     std::string message;
+    // Set ONLY on Stale: Go returns the full current note ALONGSIDE
+    // ErrStale so the API can answer 409 with it (store.go:307-309,
+    // DESIGN.md 5.7). std::expected cannot carry value and error at the
+    // same time, so the note rides in the error. Empty for every other
+    // kind. The default member initializer keeps two-element aggregate
+    // constructions (kind, message) warning-free.
+    std::optional<domain::Note> context{};
 };
 
 }  // namespace lucien::store

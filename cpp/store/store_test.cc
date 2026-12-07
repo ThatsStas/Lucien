@@ -934,5 +934,561 @@ TEST_F(StoreTest, AppendTextPersistFailureLeavesJsonModifiedWithoutRollback) {
     EXPECT_EQ(vcs_.Commits().size(), 1u);
 }
 
+// ---------------------------------------------------------------------------
+// Slice 2.4: Edit/Patch (store.go:277-387, 798-817). Optimistic concurrency
+// via base_modified; the stale error carries the full current note.
+// ---------------------------------------------------------------------------
+
+TEST_F(StoreTest, EditAppliesPatchBumpsModifiedAndCommitsEditMessage) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    // Step the clock so "modified bumped" is a real discriminator, not a
+    // frozen-clock coincidence.
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([stepped] { return stepped; });
+
+    Patch p;
+    p.priority = 5;
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    const Note& n = *edited;
+
+    EXPECT_EQ(n.priority, 5);
+    EXPECT_EQ(n.modified, stepped);
+    EXPECT_EQ(n.created, seed->created);
+    EXPECT_EQ(n.state_changed_at, seed->state_changed_at);
+    // EDITS NEVER FIRE THE WORKER WAKE (store.go:378 passes wake=false).
+    EXPECT_EQ(wakes, 0);
+
+    // One commit "edit <id>" over the JSON.
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "edit " + id);
+    ASSERT_EQ(commits[1].paths.size(), 1u);
+    EXPECT_EQ(commits[1].paths[0], id + ".json");
+    const auto& upserts = idx_.Upserts();
+    ASSERT_EQ(upserts.size(), 2u);
+    EXPECT_EQ(SerializeNote(upserts[1]), SerializeNote(n));
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), SerializeNote(n));
+}
+
+TEST_F(StoreTest, EditStaleReturnsTheCurrentNoteAlongsideTheError) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // A base_modified one second older than the note's stamp: stale.
+    Patch p;
+    p.priority = 5;
+    const auto stale =
+        store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
+    ASSERT_FALSE(stale.has_value());
+    EXPECT_EQ(stale.error().kind, StoreErrorKind::Stale);
+    EXPECT_EQ(stale.error().message, "base_modified mismatch");
+    // THE CARRIER PIN (store.go:307-309): the FULL CURRENT note rides
+    // WITH the error so the API can answer 409 with it — unpatched.
+    ASSERT_TRUE(stale.error().context.has_value());
+    const Note& current = *stale.error().context;
+    EXPECT_EQ(current.id, id);
+    EXPECT_EQ(current.priority, seed->priority);
+    EXPECT_EQ(current.modified, FakeNow());
+    // Nothing persisted: the seed's commit is the only one.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, EditStateChangeBumpsStateChangedAtAndUsesStateMessage) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Step the clock one second forward so the stamp bump is OBSERVABLE
+    // (a frozen clock would make every stamp equal).
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([stepped] { return stepped; });
+
+    Patch p;
+    p.state = "in_progress";
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    EXPECT_EQ(edited->state, "in_progress");
+    EXPECT_EQ(edited->state_changed_at, stepped)
+        << "a REAL state change must bump state_changed_at";
+    EXPECT_EQ(edited->modified, stepped);
+
+    // The commit message grammar (DESIGN.md 10): "state <id> <new>".
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "state " + id + " in_progress");
+}
+
+TEST_F(StoreTest, EditSameStateKeepsStampAndEditMessage) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Step the clock: modified WILL move, so an unchanged
+    // state_changed_at is a real discriminator, not a frozen-clock
+    // coincidence (store.go:321-325 gates on inequality).
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([stepped] { return stepped; });
+
+    Patch p;
+    p.state = "inbox";
+    p.priority = 3;
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    EXPECT_EQ(edited->state_changed_at, seed->state_changed_at);
+    EXPECT_EQ(edited->modified, stepped);
+    EXPECT_EQ(edited->priority, 3);
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "edit " + id);
+}
+
+TEST_F(StoreTest, EditInvalidStateRejected) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+
+    Patch p;
+    p.state = "bogus";
+    const auto r = store_->Edit(seed->id, p, FakeNow());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
+    EXPECT_EQ(r.error().message, "invalid state \"bogus\"");
+    // The note carrier is Stale-ONLY (ruling 12).
+    EXPECT_FALSE(r.error().context.has_value());
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, EditTagsReplaceTheWholeListAndGateEachTag) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Replacement semantics: the full list as sent (DESIGN.md 5.7).
+    Patch p;
+    p.tags = std::vector<domain::Tag>{{"urgent", "human"}};
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    ASSERT_EQ(edited->tags.size(), 1u);
+    EXPECT_EQ(edited->tags[0].name, "urgent");
+    EXPECT_EQ(edited->tags[0].by, "human");
+
+    // Per-tag gates BEFORE replacement; the message is Go's %+v struct
+    // format (store.go:330): raw field values, no quoting.
+    Patch bad_by;
+    bad_by.tags = std::vector<domain::Tag>{{"x", "robot"}};
+    const auto r1 = store_->Edit(id, bad_by, FakeNow());
+    ASSERT_FALSE(r1.has_value());
+    EXPECT_EQ(r1.error().kind, StoreErrorKind::Validation);
+    EXPECT_EQ(r1.error().message, "invalid tag {Name:x By:robot}");
+
+    Patch empty_name;
+    empty_name.tags = std::vector<domain::Tag>{{"", "human"}};
+    const auto r2 = store_->Edit(id, empty_name, FakeNow());
+    ASSERT_FALSE(r2.has_value());
+    EXPECT_EQ(r2.error().message, "invalid tag {Name: By:human}");
+
+    // Hostile characters pass through RAW (probe-verified %+v parity):
+    // spaces, braces and tabs are neither quoted nor escaped.
+    Patch hostile;
+    hostile.tags = std::vector<domain::Tag>{{"a b}c{d", "x\ty"}};
+    const auto rh = store_->Edit(id, hostile, FakeNow());
+    ASSERT_FALSE(rh.has_value());
+    EXPECT_EQ(rh.error().message, "invalid tag {Name:a b}c{d By:x\ty}");
+
+    // The rejected patches changed nothing: still one commit, one tag.
+    EXPECT_EQ(vcs_.Commits().size(), 2u);
+    const auto back = store_->Read(id);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_EQ(back->tags.size(), 1u);
+}
+
+TEST_F(StoreTest, EditPriorityOutsideRangeRejected) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+
+    Patch hi;
+    hi.priority = 20;
+    const auto r1 = store_->Edit(seed->id, hi, FakeNow());
+    ASSERT_FALSE(r1.has_value());
+    EXPECT_EQ(r1.error().message, "priority 20 outside -20..19");
+
+    Patch lo;
+    lo.priority = -21;
+    const auto r2 = store_->Edit(seed->id, lo, FakeNow());
+    ASSERT_FALSE(r2.has_value());
+    EXPECT_EQ(r2.error().message, "priority -21 outside -20..19");
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, EditSetRemindAtSetsAndClears) {
+    ASSERT_TRUE(store_->Init().has_value());
+    auto req = TextReq("remind me");
+    req.remind_at = FakeInstant() + std::chrono::milliseconds(500);
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Set with a new value: truncated to whole seconds.
+    Patch set_p;
+    set_p.set_remind_at = true;
+    set_p.remind_at = FakeNow() + std::chrono::seconds(3600);
+    const auto set_ed = store_->Edit(id, set_p, FakeNow());
+    ASSERT_TRUE(set_ed.has_value())
+        << (set_ed ? "" : set_ed.error().message);
+    ASSERT_TRUE(set_ed->remind_at.has_value());
+    EXPECT_EQ(*set_ed->remind_at, FakeNow() + std::chrono::seconds(3600));
+
+    // Clear: the flag engages with an absent value (store.go:344-346,
+    // truncTime(nil) == nil).
+    Patch clr;
+    clr.set_remind_at = true;
+    const auto clr_ed = store_->Edit(id, clr, FakeNow());
+    ASSERT_TRUE(clr_ed.has_value())
+        << (clr_ed ? "" : clr_ed.error().message);
+    EXPECT_FALSE(clr_ed->remind_at.has_value());
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"remind_at\": null"), std::string::npos);
+
+    // The defer twin (store.go:347-349): set with a value, then clear.
+    Patch dset;
+    dset.set_defer_until = true;
+    dset.defer_until = FakeNow() + std::chrono::seconds(7200);
+    const auto d1 = store_->Edit(id, dset, FakeNow());
+    ASSERT_TRUE(d1.has_value()) << (d1 ? "" : d1.error().message);
+    ASSERT_TRUE(d1->defer_until.has_value());
+    EXPECT_EQ(*d1->defer_until, FakeNow() + std::chrono::seconds(7200));
+
+    Patch dclr;
+    dclr.set_defer_until = true;
+    const auto d2 = store_->Edit(id, dclr, FakeNow());
+    ASSERT_TRUE(d2.has_value()) << (d2 ? "" : d2.error().message);
+    EXPECT_FALSE(d2->defer_until.has_value());
+    const std::string file2 = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file2.find("\"defer_until\": null"), std::string::npos);
+}
+
+TEST_F(StoreTest, EditEntryEditTextReplacementRehashes) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    Patch p;
+    p.entry_edit = EntryEdit{1, "replaced"};
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    ASSERT_EQ(edited->entries.size(), 1u);
+    EXPECT_EQ(edited->entries[0].text, "replaced");
+    // The hash recomputes over the entries (store.go:362).
+    EXPECT_EQ(edited->dedup.content_hash, ContentHash(edited->entries));
+    EXPECT_NE(edited->dedup.content_hash, seed->dedup.content_hash);
+}
+
+TEST_F(StoreTest, EditEntryIdNotFoundSentinel) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+
+    Patch p;
+    p.entry_edit = EntryEdit{7, "ghost"};
+    const auto r = store_->Edit(seed->id, p, FakeNow());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::EntryNotFound);
+    EXPECT_EQ(r.error().message, "entry id not found: 7");
+    // The note carrier is Stale-ONLY (ruling 12): every other error kind
+    // leaves it empty.
+    EXPECT_FALSE(r.error().context.has_value());
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, EditEntryEditBlockedWhileTranscribing) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("voice memo");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // THE BARE SENTINEL (store.go:310-313): unlike the append gate, the
+    // Edit gate does NOT wrap the id into the message.
+    Patch p;
+    p.entry_edit = EntryEdit{1, "x"};
+    const auto r = store_->Edit(id, p, FakeNow());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::PendingTranscription);
+    EXPECT_EQ(r.error().message,
+              "entry_edit blocked while transcription pending");
+
+    // Without the entry-edit engagement, the same note edits freely.
+    Patch plain;
+    plain.priority = 2;
+    const auto ok = store_->Edit(id, plain, FakeNow());
+    ASSERT_TRUE(ok.has_value()) << (ok ? "" : ok.error().message);
+}
+
+TEST_F(StoreTest, EditSamplesTheClockTwiceAtGoPoints) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // A COUNTING clock yields a distinct value per call. Go samples
+    // s.Now() separately at store.go:323 (state_changed_at) and :370
+    // (modified); under a moving clock the two samples can straddle a
+    // second boundary. A conflated pair (one hoisted sample reused for
+    // both stamps) can never do that, so this test pins the sample COUNT
+    // and POINTS: sample 1 lands on state_changed_at, sample 2 on
+    // modified, and the two differ.
+    int calls = 0;
+    store_->SetClock([&calls] {
+        return FakeNow() + std::chrono::seconds(++calls);
+    });
+
+    Patch p;
+    p.state = "in_progress";
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+
+    EXPECT_EQ(edited->state_changed_at, FakeNow() + std::chrono::seconds(1))
+        << "state_changed_at must carry the FIRST sample";
+    EXPECT_EQ(edited->modified, FakeNow() + std::chrono::seconds(2))
+        << "modified must carry the SECOND sample";
+    EXPECT_NE(edited->state_changed_at, edited->modified)
+        << "the two samples must be distinct clock reads";
+    EXPECT_EQ(calls, 2) << "Edit must sample the clock exactly twice";
+}
+
+TEST_F(StoreTest, EditEmptyTagListPersistsEmptyArray) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "text";
+    req.text = "seed";
+    req.tags = std::vector<domain::Tag>{{"urgent", "human"}};
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Replacing the tags with the EMPTY list is a real change (not a
+    // no-op): the file must carry "tags": [] afterwards.
+    Patch p;
+    p.tags = std::vector<domain::Tag>{};
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    EXPECT_TRUE(edited->tags.empty());
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"tags\": []"), std::string::npos);
+    EXPECT_EQ(vcs_.Commits().size(), 2u);
+}
+
+TEST_F(StoreTest, EditTagsNullHandMadeFileNoOpsPerDisclosure) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Hand-make the invariant-violating file (disclosed corner 1):
+    // "tags": [...] becomes "tags": null.
+    std::string file = ReadFile(dir_ / (id + ".json"));
+    const auto pos = file.find("\"tags\": [");
+    ASSERT_NE(pos, std::string::npos);
+    const auto close = file.find(']', pos);
+    ASSERT_NE(close, std::string::npos);
+    file.replace(pos, close - pos + 1, "\"tags\": null");
+    WriteFile(dir_ / (id + ".json"), file);
+
+    // Read still succeeds: the codec normalises null to [] at decode
+    // time (ruling 9)...
+    const auto back = store_->Read(id);
+    ASSERT_TRUE(back.has_value()) << (back ? "" : back.error().message);
+    EXPECT_TRUE(back->tags.empty());
+
+    // ...and an empty-tags patch is a NO-OP here, where Go would
+    // persist (its decoder keeps the nil slice and its string-level
+    // comparison sees null != []). The file stays untouched.
+    Patch p;
+    p.tags = std::vector<domain::Tag>{};
+    const auto r = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), file);
+}
+
+TEST_F(StoreTest, EditSameStateSamplesClockOnce) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // The same-state branch never samples the clock (the stamp sits
+    // inside the inequality branch), so a counting clock must see
+    // EXACTLY ONE read: the modified stamp.
+    int calls = 0;
+    store_->SetClock([&calls] {
+        return FakeNow() + std::chrono::seconds(++calls);
+    });
+
+    Patch p;
+    p.state = "inbox";  // same as the seed's state
+    p.priority = 3;
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    EXPECT_EQ(calls, 1) << "same-state patch must sample the clock once";
+    EXPECT_EQ(edited->modified, FakeNow() + std::chrono::seconds(1));
+    EXPECT_EQ(edited->state_changed_at, seed->state_changed_at);
+}
+
+TEST_F(StoreTest, EditPersistFailurePropagatesWithoutRollback) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    FaultIndex faulty;
+    Store failing(dir_, vcs_, faulty);
+    failing.SetClock(FakeInstant);
+
+    Patch p;
+    p.priority = 5;
+    const auto r = failing.Edit(id, p, FakeNow());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().message, "index upsert: simulated");
+
+    // Go carries NO Edit rollback (store.go:378-380): the JSON was
+    // already written by persist and stays modified on disk. Mirrored.
+    const std::string on_disk = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(on_disk.find("\"priority\": 5"), std::string::npos)
+        << "the edited JSON must remain on disk";
+    // Only the seed's commit ran: persist failed before the vcs step.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, EditStaleWinsOverTranscriptionGate) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("voice memo");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Wrong base AND an entry edit on a transcribing note: the STALE
+    // check runs first (store.go:307-309 precedes :310-313), so the
+    // result is Stale with the note carrier, not PendingTranscription.
+    Patch p;
+    p.entry_edit = EntryEdit{1, "x"};
+    const auto r =
+        store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Stale);
+    EXPECT_EQ(r.error().message, "base_modified mismatch");
+    ASSERT_TRUE(r.error().context.has_value());
+    EXPECT_EQ(r.error().context->id, id);
+}
+
+TEST_F(StoreTest, EditCombinedStateChangeAndEntryEditUsesStateMessage) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([stepped] { return stepped; });
+
+    // A combined patch: state change AND entry edit in one call.
+    Patch p;
+    p.state = "in_progress";
+    p.entry_edit = EntryEdit{1, "combined"};
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+    EXPECT_EQ(edited->state, "in_progress");
+    EXPECT_EQ(edited->state_changed_at, stepped);
+    ASSERT_EQ(edited->entries.size(), 1u);
+    EXPECT_EQ(edited->entries[0].text, "combined");
+    // The hash recomputes over the edited entries (store.go:362).
+    EXPECT_EQ(edited->dedup.content_hash, ContentHash(edited->entries));
+    EXPECT_NE(edited->dedup.content_hash, seed->dedup.content_hash);
+
+    // The state-change message grammar wins even with an entry edit.
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "state " + id + " in_progress");
+}
+
+TEST_F(StoreTest, EditNoOpSkipsPersistEntirely) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+    const std::string before = ReadFile(dir_ / (id + ".json"));
+
+    // A patch whose effect is content-equal (priority already 0): the
+    // no-op path returns the note with NO persist, NO commit, NO wake,
+    // and the file bytes untouched (store.go:365-369, DESIGN.md 10).
+    // The stepped clock makes "modified did not move" a real pin: the
+    // no-op returns BEFORE the modified bump.
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([stepped] { return stepped; });
+    Patch p;
+    p.priority = 0;
+    const auto r = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_EQ(r->modified, seed->modified);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+    EXPECT_EQ(idx_.Upserts().size(), 1u);
+    EXPECT_EQ(wakes, 0);
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), before);
+
+    // An ALL-DISENGAGED patch is a guaranteed no-op too: nothing to
+    // apply, content-equal trivially, nothing persisted.
+    const auto empty_patch = store_->Edit(id, Patch{}, FakeNow());
+    ASSERT_TRUE(empty_patch.has_value())
+        << (empty_patch ? "" : empty_patch.error().message);
+    EXPECT_EQ(empty_patch->modified, seed->modified);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+    EXPECT_EQ(wakes, 0);
+}
+
+TEST_F(StoreTest, EditOnUnknownIdSurfacesReadErrors) {
+    ASSERT_TRUE(store_->Init().has_value());
+    Patch p;
+    p.priority = 1;
+    const auto missing = store_->Edit(kUlidA, p, FakeNow());
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(missing.error().message,
+              "note not found: " + std::string(kUlidA));
+    const auto evil = store_->Edit("../evil", p, FakeNow());
+    ASSERT_FALSE(evil.has_value());
+    EXPECT_EQ(evil.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(evil.error().message, "note not found: ../evil");
+}
+
 }  // namespace
 }  // namespace lucien::store

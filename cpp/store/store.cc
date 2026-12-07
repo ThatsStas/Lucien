@@ -590,6 +590,163 @@ std::expected<domain::Note, StoreError> Store::AppendAudio(
     return n;
 }
 
+std::expected<domain::Note, StoreError> Store::Edit(
+    const std::string& id, const Patch& p, Clock::time_point base_modified) {
+    std::lock_guard lock(mu_);
+
+    // Read and the concurrency check (store.go:303-309). Go returns the
+    // FULL note alongside ErrStale so the API can answer 409 with it;
+    // std::expected cannot carry value and error together, so the note
+    // rides in StoreError::context.
+    auto loaded = read_locked(id);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    domain::Note n = std::move(*loaded);
+    if (n.modified != TruncateToSecond(base_modified)) {
+        StoreError stale{StoreErrorKind::Stale, "base_modified mismatch"};
+        stale.context = n;
+        return std::unexpected(std::move(stale));
+    }
+
+    // The entry-edit engagement gate (store.go:310-313): the BARE
+    // sentinel, no ': <id>' wrap — unlike the append gate.
+    if (p.entry_edit &&
+        std::string_view(n.processing.step) == domain::StepTranscribe &&
+        (std::string_view(n.processing.status) == domain::StatusPending ||
+         std::string_view(n.processing.status) == domain::StatusRunning)) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::PendingTranscription,
+            "entry_edit blocked while transcription pending"});
+    }
+
+    // Baseline for no-op detection (store.go:315; Go ignores the marshal
+    // error, our emitter is infallible).
+    const std::string orig = SerializeNote(n);
+    bool state_changed = false;
+
+    // State (store.go:317-326): membership gate first, then assign only
+    // when the value DIFFERS (same-state patches keep the stamp).
+    if (p.state) {
+        if (!domain::IsValidState(*p.state)) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Validation,
+                "invalid state " + domain::QuoteGo(*p.state)});
+        }
+        if (*p.state != n.state) {
+            n.state = *p.state;
+            n.state_changed_at = now_locked();  // clock sample 1 of 2 (Go :323)
+            state_changed = true;
+        }
+    }
+
+    // Tags (store.go:327-337): per-tag gates, then replace the WHOLE
+    // list as sent (DESIGN.md 5.7). The rejection text mirrors Go's
+    // %+v struct format: raw field values, no quoting.
+    if (p.tags) {
+        for (const auto& t : *p.tags) {
+            if (t.name.empty() || !domain::IsValidTagBy(t.by)) {
+                return std::unexpected(StoreError{
+                    StoreErrorKind::Validation,
+                    "invalid tag {Name:" + t.name + " By:" + t.by + "}"});
+            }
+        }
+        n.tags = *p.tags;
+    }
+
+    // Priority (store.go:338-343).
+    if (p.priority) {
+        if (*p.priority < -20 || *p.priority > 19) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Validation,
+                "priority " + std::to_string(*p.priority) +
+                    " outside -20..19"});
+        }
+        n.priority = *p.priority;
+    }
+
+    // Nullable timestamps (store.go:344-349): the Set* flags distinguish
+    // "clear to null" from "leave alone"; truncTime(nil) == nil.
+    if (p.set_remind_at) {
+        n.remind_at = p.remind_at
+                          ? std::optional<Clock::time_point>{
+                                TruncateToSecond(*p.remind_at)}
+                          : std::nullopt;
+    }
+    if (p.set_defer_until) {
+        n.defer_until = p.defer_until
+                            ? std::optional<Clock::time_point>{
+                                  TruncateToSecond(*p.defer_until)}
+                            : std::nullopt;
+    }
+
+    // Entry edit (store.go:350-363): find by id, replace the text,
+    // recompute the hash over the entries.
+    if (p.entry_edit) {
+        bool found = false;
+        for (auto& e : n.entries) {
+            if (e.id == p.entry_edit->id) {
+                e.text = p.entry_edit->text;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::EntryNotFound,
+                "entry id not found: " +
+                    std::to_string(p.entry_edit->id)});
+        }
+        n.dedup.content_hash = ContentHash(n.entries);
+    }
+
+    // No-op detection (store.go:365-369, 798-817). Go strips "modified"
+    // from both marshalled maps and re-compares; our emitter is
+    // deterministic and injective, so comparing full serialisations with
+    // the candidate's modified equalised to the original's is equivalent
+    // FOR STORE-WRITTEN FILES. HAND-MADE CORNERS, DISCLOSED (both
+    // violate the store's write invariant, so both are disclosed rather
+    // than chased):
+    // - "tags": null (or the key absent) passes Read in both trees; Go's
+    //   decoder leaves Tags nil and its comparison finds null != [], so
+    //   Go PERSISTS an empty-tags patch, while our codec normalises
+    //   null/absent to [] at decode time (ruling 9) and the same patch
+    //   is a no-op HERE. Undoing the normalisation is foreclosed by
+    //   ruling 9.
+    // - NON-ZERO UTC OFFSETS on remind_at/defer_until (e.g.
+    //   "2024-01-01T00:00:00+02:00"): Go's decoder keeps the offset and
+    //   its string-level comparison sees "+02:00" != "Z", so Go PERSISTS
+    //   a same-instant patch; our codec normalises the offset to the
+    //   instant at decode time and the emitter renders Z, so the same
+    //   patch is a no-op HERE. "+00:00" does NOT separate (Go's Z07:00
+    //   formatter collapses zero offsets to Z); both set_remind_at and
+    //   set_defer_until are affected; a different-instant or clearing
+    //   patch persists in both trees.
+    // A content-equal patch persists NOTHING (DESIGN.md 10: history is
+    // content history). At this point n.modified is still the original's
+    // (the stamp sits below), so serialising the candidate directly
+    // compares every field against the baseline — exactly Go's
+    // modified-stripped comparison.
+    if (SerializeNote(n) == orig) {
+        return n;
+    }
+
+    n.modified = now_locked();  // clock sample 2 of 2 (Go samples :370)
+    if (auto v = domain::Validate(n); !v) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Validation, v.error()});
+    }
+    std::string msg = "edit " + n.id;
+    if (state_changed) {
+        msg = "state " + n.id + " " + n.state;
+    }
+    // EDITS NEVER WAKE THE WORKER (store.go:378 passes wake=false).
+    if (auto pm = persist(n, {n.id + ".json"}, msg, true, false); !pm) {
+        return std::unexpected(pm.error());
+    }
+    return n;
+}
+
 std::expected<domain::Note, StoreError> Store::read_locked(
     const std::string& id) {
     // store.go:193-215. The ULID gate is STRICT in C++ (disclosed in
