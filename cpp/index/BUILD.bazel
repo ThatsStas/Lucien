@@ -10,6 +10,7 @@ cc_library(
     hdrs = ["index.h"],
     deps = [
         "//domain:domain",
+        "//store:codec",
         "//store:errors",
         "//store:store",
         "//third_party/sqlite:sqlite3",

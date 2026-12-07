@@ -15,15 +15,66 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "domain/note.h"
 #include "store/errors.h"
 #include "store/store.h"
 
 namespace lucien::index {
+
+// The processing projection of a summary (index.go:232-235).
+struct ProcBrief {
+    std::string step;
+    std::string status;
+};
+
+// Summary is the list projection of DESIGN.md 5 (index.go:220-230): id,
+// state, tags, priority, created, modified, source.kind, processing
+// step/status, and the first-entry snippet truncated to 200 runes.
+struct Summary {
+    std::string id;
+    std::string state;
+    std::vector<domain::Tag> tags;
+    int priority = 0;
+    std::chrono::system_clock::time_point created{};
+    std::chrono::system_clock::time_point modified{};
+    domain::Source source;
+    ProcBrief proc;
+    std::string snippet;
+};
+
+// ListResult is the 200 body of GET /v1/notes (DESIGN.md 5.4,
+// index.go:238-241).
+struct ListResult {
+    std::vector<Summary> notes;
+    int total = 0;
+};
+
+// Filters carries every query parameter of DESIGN.md 5.4, all optional
+// and AND-combined (index.go:246-259). Zero values mean "no filter"
+// except now, which the caller must pass (the store's canonical clock)
+// for the age and due comparisons. Ages are WHOLE SECONDS: the index's
+// timestamps are second-granularity, so a sub-second age component
+// could not move any boundary (Go truncates it at fmtTime anyway).
+struct Filters {
+    std::chrono::system_clock::time_point now{};
+    std::vector<std::string> states{};  // OR-combined within the param
+    std::vector<std::string> tags{};    // AND-combined
+    std::string q{};                    // plain LIKE over entry text
+    std::chrono::seconds min_age{0};
+    std::chrono::seconds max_age{0};
+    std::optional<std::chrono::system_clock::time_point> modified_since{};
+    bool remind_due = false;
+    bool defer_due = false;
+    std::string processing_status{};
+    int limit = 0;   // <=0 -> 100; >1000 -> 1000
+    int offset = 0;  // <0 -> 0
+};
 
 class Index final : public store::Index {
   public:
@@ -65,6 +116,14 @@ class Index final : public store::Index {
     // Returns the row count.
     std::expected<int, store::StoreError> Reindex(
         std::span<const domain::Note> notes);
+
+    // Runs a filtered list and returns the summary projection plus the
+    // total match count (before limit/offset) (index.go:269-385). The
+    // page materializes before the per-row tag/snippet reads, mirroring
+    // the single-connection cursor discipline. Timestamps read back
+    // through the codec's RFC3339 parser; a corrupt cell fails the
+    // query with the "index corrupt ..." wrap (index.go:370-375).
+    std::expected<ListResult, store::StoreError> Query(const Filters& f);
 
     // Diagnostics: reads a pragma on the Index's OWN connection. The
     // per-connection pragmas Open pins (busy_timeout, foreign_keys,

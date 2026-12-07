@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "store/codec.h"
+
 namespace lucien::index {
 namespace {
 
@@ -99,15 +101,38 @@ struct Bound {
     static Bound Null() { return {kNull, "", 0}; }
 };
 
-// Prepares, binds and steps a statement expecting immediate DONE;
-// returns the engine's own message on any failure (Go surfaces driver
-// errors raw on the write side, index.go:110-186).
-[[nodiscard]] std::expected<void, std::string> RunBound(
-    sqlite3* db, const char* sql, std::initializer_list<Bound> args) {
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
-        return std::unexpected(std::string(sqlite3_errmsg(db)));
+// A prepared, bound statement the caller steps and finalizes. Move-only.
+class StmtHandle {
+  public:
+    StmtHandle() = default;
+    explicit StmtHandle(sqlite3_stmt* st) : st_(st) {}
+    ~StmtHandle() { reset(); }
+    StmtHandle(StmtHandle&& o) noexcept : st_(o.st_) { o.st_ = nullptr; }
+    StmtHandle& operator=(StmtHandle&& o) noexcept {
+        if (this != &o) {
+            reset();
+            st_ = o.st_;
+            o.st_ = nullptr;
+        }
+        return *this;
     }
+    StmtHandle(const StmtHandle&) = delete;
+    StmtHandle& operator=(const StmtHandle&) = delete;
+
+    sqlite3_stmt* get() const { return st_; }
+    void reset() {
+        if (st_) {
+            sqlite3_finalize(st_);
+            st_ = nullptr;
+        }
+    }
+
+  private:
+    sqlite3_stmt* st_ = nullptr;
+};
+
+// Binds args to positions 1..n.
+void BindAll(sqlite3_stmt* st, std::span<const Bound> args) {
     int i = 1;
     for (const auto& a : args) {
         switch (a.kind) {
@@ -128,6 +153,30 @@ struct Bound {
         }
         ++i;
     }
+}
+
+// Prepares + binds a statement; the CALLER steps it (queries) or expects
+// immediate DONE (handled by RunBound below).
+[[nodiscard]] std::expected<StmtHandle, std::string> PrepareBound(
+    sqlite3* db, const std::string& sql, std::span<const Bound> args) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+        return std::unexpected(std::string(sqlite3_errmsg(db)));
+    }
+    BindAll(st, args);
+    return StmtHandle(st);
+}
+
+// Prepares, binds and steps a statement expecting immediate DONE;
+// returns the engine's own message on any failure (Go surfaces driver
+// errors raw on the write side, index.go:110-186).
+[[nodiscard]] std::expected<void, std::string> RunBound(
+    sqlite3* db, const char* sql, std::initializer_list<Bound> args) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
+        return std::unexpected(std::string(sqlite3_errmsg(db)));
+    }
+    BindAll(st, args);
     const int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
@@ -288,6 +337,192 @@ std::expected<void, std::string> RemoveIn(sqlite3* db,
     return {};
 }
 
+// index.go:261-265.
+constexpr int kDefaultLimit = 100;
+constexpr int kMaxLimit = 1000;
+constexpr int kSnippetRunes = 200;
+
+std::string ColText(sqlite3_stmt* st, int col) {
+    const auto* txt = sqlite3_column_text(st, col);
+    return txt ? reinterpret_cast<const char*>(txt) : "";
+}
+
+// Makes LIKE metacharacters literal in a user-supplied q
+// (index.go:484-488): backslash first, then % and _.
+std::string EscapeLike(std::string s) {
+    std::string out;
+    out.reserve(s.size());
+    for (const char c : s) {
+        if (c == '\\' || c == '%' || c == '_') {
+            out += '\\';
+        }
+        out += c;
+    }
+    return out;
+}
+
+std::string JoinConds(const std::vector<std::string>& conds) {
+    std::string out;
+    for (std::size_t i = 0; i < conds.size(); ++i) {
+        if (i > 0) out += " AND ";
+        out += conds[i];
+    }
+    return out;
+}
+
+// Decodes one UTF-8 sequence the way Go's utf8.DecodeRune does: returns
+// the code point and advances *i past the sequence. Any invalid encoding
+// (overlong, surrogate, out-of-range, truncated, bad continuation)
+// yields 0xFFFD and advances ONE byte, exactly as Go's []rune conversion
+// sanitises per byte.
+unsigned DecodeRune(const std::string& s, std::size_t* i) {
+    const std::size_t n = s.size();
+    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
+    const unsigned char c = p[*i];
+    if (c < 0x80) {
+        *i += 1;
+        return c;
+    }
+    unsigned extra = 0;
+    unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) {
+        extra = 1;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        extra = 2;
+        if (c == 0xE0) lo = 0xA0;  // excludes overlongs
+        if (c == 0xED) hi = 0x9F;  // excludes surrogates
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        extra = 3;
+        if (c == 0xF0) lo = 0x90;  // excludes overlongs
+        if (c == 0xF4) hi = 0x8F;  // excludes > U+10FFFF
+    } else {
+        *i += 1;  // continuation byte or invalid lead
+        return 0xFFFD;
+    }
+    if (*i + extra >= n) {
+        *i += 1;  // truncated sequence
+        return 0xFFFD;
+    }
+    unsigned cp = c & (0x7Fu >> (extra + 1));
+    for (std::size_t k = 1; k <= extra; ++k) {
+        const unsigned char ck = p[*i + k];
+        const unsigned char klo = (k == 1) ? lo : 0x80;
+        const unsigned char khi = (k == 1) ? hi : 0xBF;
+        if (ck < klo || ck > khi) {
+            *i += 1;
+            return 0xFFFD;
+        }
+        cp = (cp << 6) | (ck & 0x3F);
+    }
+    *i += extra + 1;
+    return cp;
+}
+
+// Counts UNICODE CODE POINTS the way Go's []rune conversion does: each
+// invalid byte is one replacement rune.
+int CountRunes(const std::string& s) {
+    int n = 0;
+    std::size_t i = 0;
+    while (i < s.size()) {
+        (void)DecodeRune(s, &i);
+        ++n;
+    }
+    return n;
+}
+
+// Truncates s to at most max_runes code points. CALLED ONLY WHEN
+// TRUNCATION ENGAGES (index.go:418-422 returns the ORIGINAL bytes
+// whenever the text fits): invalid bytes became U+FFFD runes in Go's
+// []rune conversion there, and the truncated string re-emits them as
+// EF BF BD — this re-encodes every decoded code point, so both shapes
+// round-trip identically INSIDE the branch.
+std::string TruncateRunes(const std::string& s, int max_runes) {
+    std::string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    int runes = 0;
+    while (i < s.size() && runes < max_runes) {
+        const unsigned cp = DecodeRune(s, &i);
+        if (cp < 0x80) {
+            out += static_cast<char>(cp);
+        } else if (cp < 0x800) {
+            out += static_cast<char>(0xC0 | (cp >> 6));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += static_cast<char>(0xE0 | (cp >> 12));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (cp >> 18));
+            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+        ++runes;
+    }
+    return out;
+}
+
+// tagsOf (index.go:387-406): the note's tags in insertion order (the
+// read replays them by rowid). Never nil: the API serializes [] not
+// null.
+[[nodiscard]] std::expected<std::vector<domain::Tag>, std::string> TagsOf(
+    sqlite3* db, const std::string& id) {
+    const std::vector<Bound> arg{Bound::Text(id)};
+    auto p = PrepareBound(db,
+                          "SELECT tag, tag_by FROM tags WHERE note_id=? "
+                          "ORDER BY rowid",
+                          arg);
+    if (!p) {
+        return std::unexpected(p.error());
+    }
+    StmtHandle st = std::move(*p);
+    std::vector<domain::Tag> tags;
+    for (;;) {
+        const int rc = sqlite3_step(st.get());
+        if (rc == SQLITE_ROW) {
+            tags.push_back({ColText(st.get(), 0), ColText(st.get(), 1)});
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            return std::unexpected(std::string(sqlite3_errmsg(db)));
+        }
+    }
+    return tags;
+}
+
+// snippetOf (index.go:408-423): the first entry by NUMERIC id (the
+// CAST ordering, not insertion order); no rows -> "" (the sql.ErrNoRows
+// mirror); the text truncates to 200 runes.
+[[nodiscard]] std::expected<std::string, std::string> SnippetOf(
+    sqlite3* db, const std::string& id) {
+    const std::vector<Bound> arg{Bound::Text(id)};
+    auto p = PrepareBound(
+        db,
+        "SELECT text FROM entries_fts WHERE note_id=? "
+        "ORDER BY CAST(entry_id AS INTEGER) LIMIT 1",
+        arg);
+    if (!p) {
+        return std::unexpected(p.error());
+    }
+    StmtHandle st = std::move(*p);
+    const int rc = sqlite3_step(st.get());
+    if (rc == SQLITE_ROW) {
+        const std::string text = ColText(st.get(), 0);
+        // index.go:418-422: the ORIGINAL bytes pass through whenever
+        // the text fits in 200 runes; sanitization engages only inside
+        // the truncation branch (Go returns `text`, not `string(r)`).
+        if (CountRunes(text) <= kSnippetRunes) {
+            return text;
+        }
+        return TruncateRunes(text, kSnippetRunes);
+    }
+    if (rc == SQLITE_DONE) {
+        return "";
+    }
+    return std::unexpected(std::string(sqlite3_errmsg(db)));
+}
+
 }  // namespace
 
 struct Index::Impl {
@@ -434,6 +669,185 @@ std::expected<int, StoreError> Index::Reindex(
         return std::unexpected(StoreError{StoreErrorKind::Io, r.error()});
     }
     return static_cast<int>(notes.size());
+}
+
+std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
+    std::lock_guard lock(impl_->mu);
+    if (!impl_->db) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "index: database closed"});
+    }
+    // index.go:270-280: limit clamps into [1, 1000] via the defaults;
+    // a negative offset reads as 0.
+    int limit = f.limit;
+    if (limit <= 0) {
+        limit = kDefaultLimit;
+    }
+    if (limit > kMaxLimit) {
+        limit = kMaxLimit;
+    }
+    const int offset = f.offset < 0 ? 0 : f.offset;
+
+    // index.go:282-326: the condition builder.
+    std::vector<std::string> conds;
+    std::vector<Bound> args;
+    if (!f.states.empty()) {
+        std::string ph;
+        for (std::size_t i = 0; i < f.states.size(); ++i) {
+            if (i > 0) ph += ",";
+            ph += "?";
+        }
+        conds.push_back("state IN (" + ph + ")");
+        for (const auto& s : f.states) {
+            args.push_back(Bound::Text(s));
+        }
+    }
+    for (const auto& t : f.tags) {
+        conds.push_back("id IN (SELECT note_id FROM tags WHERE tag=?)");
+        args.push_back(Bound::Text(t));
+    }
+    if (!f.q.empty()) {
+        conds.push_back("id IN (SELECT DISTINCT note_id FROM entries_fts "
+                        "WHERE text LIKE ? ESCAPE '\\')");
+        args.push_back(Bound::Text("%" + EscapeLike(f.q) + "%"));
+    }
+    if (f.min_age > std::chrono::seconds(0)) {
+        conds.push_back("created <= ?");
+        args.push_back(Bound::Text(FmtDbTime(f.now - f.min_age)));
+    }
+    if (f.max_age > std::chrono::seconds(0)) {
+        conds.push_back("created >= ?");
+        args.push_back(Bound::Text(FmtDbTime(f.now - f.max_age)));
+    }
+    if (f.modified_since) {
+        conds.push_back("modified >= ?");  // inclusive sync-cursor bound
+        args.push_back(Bound::Text(FmtDbTime(*f.modified_since)));
+    }
+    if (f.remind_due) {
+        conds.push_back("remind_at IS NOT NULL AND remind_at <= ? "
+                        "AND state NOT IN ('done','archived')");
+        args.push_back(Bound::Text(FmtDbTime(f.now)));
+    }
+    if (f.defer_due) {
+        conds.push_back("defer_until IS NOT NULL AND defer_until <= ?");
+        args.push_back(Bound::Text(FmtDbTime(f.now)));
+    }
+    if (!f.processing_status.empty()) {
+        conds.push_back("processing_status = ?");
+        args.push_back(Bound::Text(f.processing_status));
+    }
+    const std::string where =
+        conds.empty() ? "" : " WHERE " + JoinConds(conds);
+
+    // index.go:328-331: the total match count, before limit/offset.
+    auto total_p =
+        PrepareBound(impl_->db, "SELECT count(*) FROM notes" + where, args);
+    if (!total_p) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, total_p.error()});
+    }
+    int total = 0;
+    {
+        StmtHandle st = std::move(*total_p);
+        const int rc = sqlite3_step(st.get());
+        if (rc == SQLITE_ROW) {
+            total = sqlite3_column_int(st.get(), 0);
+        } else if (rc != SQLITE_DONE) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+        }
+    }
+
+    // index.go:333-335: the page.
+    std::vector<Bound> page_args = args;
+    page_args.push_back(Bound::Int(limit));
+    page_args.push_back(Bound::Int(offset));
+    auto page_p = PrepareBound(
+        impl_->db,
+        "SELECT id,state,priority,created,modified,source_kind,"
+        "processing_step,processing_status FROM notes" + where +
+            " ORDER BY modified DESC, id DESC LIMIT ? OFFSET ?",
+        page_args);
+    if (!page_p) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, page_p.error()});
+    }
+
+    // Materialize the page first (index.go:339-341): the per-row
+    // tag/snippet reads must not run while the page cursor is open.
+    struct RawRow {
+        std::string id, state, created, modified, kind, step, status;
+        int priority = 0;
+    };
+    std::vector<RawRow> raw;
+    {
+        StmtHandle st = std::move(*page_p);
+        for (;;) {
+            const int rc = sqlite3_step(st.get());
+            if (rc == SQLITE_ROW) {
+                RawRow r;
+                r.id = ColText(st.get(), 0);
+                r.state = ColText(st.get(), 1);
+                r.priority = sqlite3_column_int(st.get(), 2);
+                r.created = ColText(st.get(), 3);
+                r.modified = ColText(st.get(), 4);
+                r.kind = ColText(st.get(), 5);
+                r.step = ColText(st.get(), 6);
+                r.status = ColText(st.get(), 7);
+                raw.push_back(std::move(r));
+            } else if (rc == SQLITE_DONE) {
+                break;
+            } else {
+                return std::unexpected(StoreError{
+                    StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+            }
+        }
+    }
+
+    ListResult out;
+    out.total = total;
+    out.notes.reserve(raw.size());
+    for (const auto& r : raw) {
+        Summary s;
+        s.id = r.id;
+        s.state = r.state;
+        s.priority = r.priority;
+        s.source.kind = r.kind;
+        s.proc.step = r.step;
+        s.proc.status = r.status;
+        // index.go:370-375: the corrupt-cell wrap. The inner text is
+        // the codec's parse message (Go carries time.Parse's).
+        auto pc = store::ParseTimestamp(r.created);
+        if (!pc) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Io,
+                "index corrupt created \"" + r.created + "\": " +
+                    pc.error()});
+        }
+        s.created = *pc;
+        auto pm = store::ParseTimestamp(r.modified);
+        if (!pm) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Io,
+                "index corrupt modified \"" + r.modified + "\": " +
+                    pm.error()});
+        }
+        s.modified = *pm;
+        auto tg = TagsOf(impl_->db, s.id);
+        if (!tg) {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, tg.error()});
+        }
+        s.tags = std::move(*tg);
+        auto sn = SnippetOf(impl_->db, s.id);
+        if (!sn) {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, sn.error()});
+        }
+        s.snippet = std::move(*sn);
+        out.notes.push_back(std::move(s));
+    }
+    return out;
 }
 
 std::string Index::PragmaValue(std::string_view name) {

@@ -374,7 +374,35 @@ TEST_F(IndexTest, OperationsAfterCloseReportClosedDatabase) {
     const auto ri = x->Reindex({});
     ASSERT_FALSE(ri.has_value());
     EXPECT_EQ(ri.error().message, "index: database closed");
+    const auto q = x->Query(Filters{.now = kBase});
+    ASSERT_FALSE(q.has_value());
+    EXPECT_EQ(q.error().message, "index: database closed");
     x->Close();  // idempotent
+}
+
+// A corrupt timestamp cell fails the query with the disclosed wrap;
+// the inner text is the codec's parse message (Go carries time.Parse's).
+TEST_F(IndexTest, QueryCorruptCellFailsWithTheWrap) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    EXPECT_TRUE(x->Upsert(MkNote("01A", 0, {"alpha"})).has_value());
+    {
+        sqlite3* h = nullptr;
+        ASSERT_EQ(sqlite3_open(DbPath().c_str(), &h), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(
+                      h,
+                      "UPDATE notes SET created='not a timestamp' "
+                      "WHERE id='01A'",
+                      nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+        sqlite3_close(h);
+    }
+    const auto res = x->Query(Filters{.now = kBase});
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().message.rfind(
+                  "index corrupt created \"not a timestamp\": ", 0),
+              0u)
+        << res.error().message;
 }
 
 // PragmaValue interpolates its argument into the statement, so the
@@ -387,6 +415,259 @@ TEST_F(IndexTest, PragmaValueRejectsNonWhitelistedNames) {
     EXPECT_EQ(x->PragmaValue("bad;name"), "");
     EXPECT_EQ(x->PragmaValue("journal_mode=delete"), "");
     EXPECT_EQ(x->PragmaValue("busy_timeout"), "5000");
+}
+
+// --- Slice 3.2: the read side (Query) ------------------------------------
+
+// Counts UNICODE CODE POINTS by lead byte; the fixtures are valid
+// UTF-8, so this is exact (the production truncation uses the strict
+// Go-faithful decoder).
+int CountRunes(const std::string& s) {
+    int n = 0;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::size_t adv = 1;
+        if (c >= 0xF0) {
+            adv = 4;
+        } else if (c >= 0xE0) {
+            adv = 3;
+        } else if (c >= 0xC0) {
+            adv = 2;
+        }
+        i += adv;
+        ++n;
+    }
+    return n;
+}
+
+std::string Ae250() {
+    std::string s;
+    for (int i = 0; i < 250; ++i) s += "\xc3\xa4";
+    return s;
+}
+
+// TestUpsertQuerySummary (index_test.go:79-115): the summary
+// projection carries every DESIGN.md 5 field, tags in insertion order,
+// and the snippet truncated to 200 RUNES from the first entry.
+TEST_F(IndexTest, QuerySummarizesUpsertedNote) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto n = MkNote("01A", 0, {Ae250(), "second entry"});
+    n.state = "todo";
+    n.priority = 3;
+    n.tags = {{"kernel", "agent"}, {"idea", "human"}};
+    EXPECT_TRUE(x->Upsert(n).has_value());
+
+    auto res = x->Query(Filters{.now = kBase});
+    ASSERT_TRUE(res.has_value()) << (res ? "" : res.error().message);
+    ASSERT_EQ(res->total, 1);
+    ASSERT_EQ(res->notes.size(), 1u);
+    const auto& s = res->notes[0];
+    EXPECT_EQ(s.id, "01A");
+    EXPECT_EQ(s.state, "todo");
+    EXPECT_EQ(s.priority, 3);
+    EXPECT_EQ(s.source.kind, "text");
+    EXPECT_EQ(s.proc.step, "tag");
+    EXPECT_EQ(s.proc.status, "pending");
+    ASSERT_EQ(s.tags.size(), 2u);
+    EXPECT_EQ(s.tags[0].name, "kernel");
+    EXPECT_EQ(s.tags[0].by, "agent");
+    EXPECT_EQ(s.tags[1].name, "idea");
+    EXPECT_EQ(s.tags[1].by, "human");
+    EXPECT_EQ(CountRunes(s.snippet), 200);
+    EXPECT_EQ(s.snippet.compare(0, 2, "\xc3\xa4"), 0)
+        << "snippet not from first entry";
+    EXPECT_EQ(s.created, n.created);
+    EXPECT_EQ(s.modified, n.modified);
+}
+
+// TestUpsertReplacesPriorRows seen THROUGH Query (index_test.go:117-152):
+// the replacement leaves no stale row, tag or entry text.
+TEST_F(IndexTest, QuerySeesReplacementNotStaleRows) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto n = MkNote("01A", 0, {"alpha", "beta"});
+    n.tags = {{"old", "human"}};
+    EXPECT_TRUE(x->Upsert(n).has_value());
+    n.state = "done";
+    n.tags = {{"new", "agent"}};
+    n.entries = {domain::Entry{1, n.created, "text", "gamma only"}};
+    EXPECT_TRUE(x->Upsert(n).has_value());
+
+    auto res = x->Query(Filters{.now = kBase});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->total, 1);
+    ASSERT_EQ(res->notes.size(), 1u);
+    EXPECT_EQ(res->notes[0].state, "done");
+    EXPECT_EQ(res->notes[0].snippet, "gamma only");
+    ASSERT_EQ(res->notes[0].tags.size(), 1u);
+    EXPECT_EQ(res->notes[0].tags[0].name, "new");
+
+    auto stale = x->Query(Filters{.now = kBase, .q = "alpha"});
+    ASSERT_TRUE(stale.has_value());
+    EXPECT_EQ(stale->total, 0) << "stale entry text still searchable";
+}
+
+// The snippet picks the LOWEST NUMERIC entry id, not the first inserted
+// row (CAST(entry_id AS INTEGER) ordering, index.go:411); a note with
+// no entries snippets to "". The ids 10/9 in INSERTION order {10, 9}
+// make all three orderings disagree: insertion order picks "zzz", TEXT
+// order picks "10" ("10" < "9" lexicographically), and only the CAST
+// picks 9 -> "aaa".
+TEST_F(IndexTest, SnippetOrdersByIdNumericallyNotInsertion) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto ord = MkNote("ORD", 0, {});
+    ord.entries = {{10, ord.created, "text", "zzz"},
+                   {9, ord.created, "text", "aaa"}};
+    EXPECT_TRUE(x->Upsert(ord).has_value());
+    auto none = MkNote("NONE", 0, {});
+    EXPECT_TRUE(x->Upsert(none).has_value());
+
+    auto res = x->Query(Filters{.now = kBase});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->notes.size(), 2u);
+    for (const auto& s : res->notes) {
+        if (s.id == "ORD") {
+            EXPECT_EQ(s.snippet, "aaa");
+        } else {
+            EXPECT_EQ(s.snippet, "");
+        }
+    }
+}
+
+// The LIKE metacharacter arms of the q filter, with DECOYS the ported
+// matrix lacks: an unescaped % or _ would match the decoys and fail
+// these pins (the five-note fixture's texts hide the difference).
+TEST_F(IndexTest, QueryQEcapapesMetacharactersLiterally) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    EXPECT_TRUE(
+        x->Upsert(MkNote("LIT1", 0, {"literal 100% sure inside"}))
+            .has_value());
+    EXPECT_TRUE(
+        x->Upsert(MkNote("DEC1", 0, {"decoy 100X sure inside"}))
+            .has_value());
+    EXPECT_TRUE(
+        x->Upsert(MkNote("LIT2", 1, {"under a_b here"})).has_value());
+    EXPECT_TRUE(
+        x->Upsert(MkNote("DEC2", 1, {"decoy aXb here"})).has_value());
+
+    auto r1 = x->Query(Filters{.now = kBase, .q = "100% sure"});
+    ASSERT_TRUE(r1.has_value());
+    ASSERT_EQ(r1->total, 1);
+    ASSERT_EQ(r1->notes.size(), 1u);
+    EXPECT_EQ(r1->notes[0].id, "LIT1");
+
+    auto r2 = x->Query(Filters{.now = kBase, .q = "a_b"});
+    ASSERT_TRUE(r2.has_value());
+    ASSERT_EQ(r2->total, 1);
+    ASSERT_EQ(r2->notes.size(), 1u);
+    EXPECT_EQ(r2->notes[0].id, "LIT2");
+}
+
+// TestFilters (index_test.go:174-273): the full filter matrix over five
+// fixture notes, every assertion ported verbatim.
+TEST_F(IndexTest, QueryFiltersMatchTheGoMatrix) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    // A: inbox, tag work, old, pending
+    auto a = MkNote("A", -48 * 3600, {"buy milk", "more milk"});
+    a.tags = {{"work", "human"}, {"urgent", "agent"}};
+    // B: todo, tags work+home, mid, running
+    auto b = MkNote("B", -10 * 3600, {"fix kernel panic"});
+    b.state = "todo";
+    b.tags = {{"work", "human"}, {"home", "human"}};
+    b.processing.step = std::string(domain::StepTranscribe);
+    b.processing.status = std::string(domain::StatusRunning);
+    // C: inbox, fresh, failed, reminder in the past (not done/archived,
+    // so remind_due surfaces it)
+    auto c = MkNote("C", -3600, {"annual report final"});
+    c.state = "inbox";
+    c.processing.step = std::string(domain::StepEmbed);
+    c.processing.status = std::string(domain::StatusFailed);
+    c.remind_at = kBase - std::chrono::seconds(1);
+    // D: archived with a past reminder and past defer
+    auto d = MkNote("D", -60, {"deferred thing 100% sure"});
+    d.state = "archived";
+    d.remind_at = kBase - std::chrono::seconds(1);
+    d.defer_until = kBase - std::chrono::seconds(1);
+    // E: inbox with future reminder/defer
+    auto e = MkNote("E", 0, {"later"});
+    e.remind_at = kBase + std::chrono::hours(1);
+    e.defer_until = kBase + std::chrono::hours(1);
+    for (const auto* n : {&a, &b, &c, &d, &e}) {
+        EXPECT_TRUE(x->Upsert(*n).has_value());
+    }
+
+    auto ids = [&](Filters f) -> std::string {
+        f.now = kBase;
+        auto res = x->Query(f);
+        EXPECT_TRUE(res.has_value()) << (res ? "" : res.error().message);
+        std::string out;
+        if (res) {
+            for (std::size_t i = 0; i < res->notes.size(); ++i) {
+                if (i > 0) out += ",";
+                out += res->notes[i].id;
+            }
+        }
+        return out;
+    };
+    auto count = [&](Filters f) -> int {
+        f.now = kBase;
+        auto res = x->Query(f);
+        EXPECT_TRUE(res.has_value());
+        return res ? res->total : -1;
+    };
+
+    EXPECT_EQ(ids(Filters{.states = {"inbox", "todo"}}), "E,C,B,A");
+    EXPECT_EQ(ids(Filters{.tags = {"work"}}), "B,A");
+    EXPECT_EQ(ids(Filters{.tags = {"work", "home"}}), "B");
+    EXPECT_EQ(ids(Filters{.q = "milk"}), "A");
+    EXPECT_EQ(ids(Filters{.q = "100% sure"}), "D");  // LIKE metas literal
+    EXPECT_EQ(ids(Filters{.q = "a_b"}), "");         // '_' not a wildcard
+    EXPECT_EQ(ids(Filters{.min_age = std::chrono::hours(12)}), "A");
+    EXPECT_EQ(ids(Filters{.max_age = std::chrono::hours(2)}), "E,D,C");
+    EXPECT_EQ(ids(Filters{.min_age = std::chrono::hours(8),
+                          .max_age = std::chrono::hours(40)}),
+              "B");
+    EXPECT_EQ(ids(Filters{.modified_since = kBase - std::chrono::hours(2)}),
+              "E,D,C");
+    EXPECT_EQ(ids(Filters{.remind_due = true}), "C");  // D excluded: archived
+    EXPECT_EQ(ids(Filters{.defer_due = true}), "D");
+    EXPECT_EQ(ids(Filters{.processing_status = "failed"}), "C");
+    EXPECT_EQ(ids(Filters{.processing_status = "running"}), "B");
+    EXPECT_EQ(count(Filters{.states = {"inbox", "todo", "done", "archived"}}),
+              5);
+}
+
+// TestLimitOffsetTotal (index_test.go:275-308): the default order is
+// modified DESC then id DESC; limit clamps into [1, 1000]; offset past
+// the end empties the page without touching the total.
+TEST_F(IndexTest, QueryLimitOffsetAndClamp) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_TRUE(
+            x->Upsert(MkNote("N" + std::to_string(i), i, {"t"})).has_value());
+    }
+    auto res = x->Query(Filters{.now = kBase, .limit = 2});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->total, 5);
+    ASSERT_EQ(res->notes.size(), 2u);
+    EXPECT_EQ(res->notes[0].id, "N4");  // modified DESC default
+    res = x->Query(Filters{.now = kBase, .limit = 2, .offset = 4});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->notes.size(), 1u);
+    EXPECT_EQ(res->notes[0].id, "N0");
+    res = x->Query(Filters{.now = kBase, .limit = 2, .offset = 9});
+    ASSERT_TRUE(res.has_value());
+    EXPECT_TRUE(res->notes.empty());
+    EXPECT_EQ(res->total, 5);
+    res = x->Query(Filters{.now = kBase, .limit = 100000});  // clamped
+    ASSERT_TRUE(res.has_value());
+    EXPECT_EQ(res->total, 5);
+    EXPECT_LE(res->notes.size(), 1000u);
 }
 
 }  // namespace
