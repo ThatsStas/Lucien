@@ -76,6 +76,13 @@ struct Filters {
     int offset = 0;  // <0 -> 0
 };
 
+// TagCount is one distinct tag and how many notes carry it
+// (index.go:491-494).
+struct TagCount {
+    std::string tag;
+    int count = 0;
+};
+
 class Index final : public store::Index {
   public:
     // Opens (creating if needed) the index database at path. The parent
@@ -124,6 +131,30 @@ class Index final : public store::Index {
     // through the codec's RFC3339 parser; a corrupt cell fails the
     // query with the "index corrupt ..." wrap (index.go:370-375).
     std::expected<ListResult, store::StoreError> Query(const Filters& f);
+
+    // The worker's discovery query (index.go:427-448, DESIGN.md 6):
+    // pending notes whose retry time has arrived, oldest first. A
+    // non-positive limit reads as the worker default 32. An empty
+    // result is an empty vector (Go's nil slice has no C++
+    // counterpart).
+    std::expected<std::vector<std::string>, store::StoreError> DiscoverDue(
+        std::chrono::system_clock::time_point now, int limit);
+
+    // The soonest FUTURE next_retry_at among pending, discoverable
+    // notes — the worker's next wake-up deadline (DESIGN.md 6 rule 2,
+    // index.go:453-471) — or nullopt when no pending note carries a
+    // timer. The cell parses through the codec's RFC3339 parser; a
+    // corrupt cell fails with the "index: bad next_retry_at ..." wrap
+    // (Go: 'index: bad next_retry_at %q: %w').
+    std::expected<std::optional<std::chrono::system_clock::time_point>,
+                  store::StoreError>
+    EarliestRetry(std::chrono::system_clock::time_point now);
+
+    // Lists distinct tags with per-note counts, count descending then
+    // tag ascending for a stable order (index.go:499-516). Never nil:
+    // an empty database yields an empty vector (the API serializes []
+    // not null). Removed notes drop out via Remove's tag cleanup.
+    std::expected<std::vector<TagCount>, store::StoreError> Tags();
 
     // Diagnostics: reads a pragma on the Index's OWN connection. The
     // per-connection pragmas Open pins (busy_timeout, foreign_keys,

@@ -850,6 +850,121 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
     return out;
 }
 
+std::expected<std::vector<std::string>, StoreError> Index::DiscoverDue(
+    std::chrono::system_clock::time_point now, int limit) {
+    std::lock_guard lock(impl_->mu);
+    if (!impl_->db) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "index: database closed"});
+    }
+    // index.go:428-430: a non-positive limit reads as the worker default.
+    if (limit <= 0) {
+        limit = 32;
+    }
+    // index.go:431-434: the discovery query, verbatim.
+    std::vector<Bound> args{Bound::Text(FmtDbTime(now)), Bound::Int(limit)};
+    auto p = PrepareBound(
+        impl_->db,
+        "SELECT id FROM notes WHERE processing_status = 'pending' "
+        "AND (next_retry_at IS NULL OR next_retry_at <= ?) "
+        "AND processing_step != 'none' ORDER BY created LIMIT ?",
+        args);
+    if (!p) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, p.error()});
+    }
+    std::vector<std::string> ids;
+    StmtHandle st = std::move(*p);
+    for (;;) {
+        const int rc = sqlite3_step(st.get());
+        if (rc == SQLITE_ROW) {
+            ids.push_back(ColText(st.get(), 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+        }
+    }
+    return ids;
+}
+
+std::expected<std::optional<std::chrono::system_clock::time_point>,
+              StoreError>
+Index::EarliestRetry(std::chrono::system_clock::time_point now) {
+    std::lock_guard lock(impl_->mu);
+    if (!impl_->db) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "index: database closed"});
+    }
+    // index.go:455-458: the soonest future timer among discoverables.
+    std::vector<Bound> args{Bound::Text(FmtDbTime(now))};
+    auto p = PrepareBound(
+        impl_->db,
+        "SELECT next_retry_at FROM notes WHERE processing_status = 'pending'"
+        " AND next_retry_at IS NOT NULL AND next_retry_at > ?"
+        " AND processing_step != 'none' ORDER BY next_retry_at LIMIT 1",
+        args);
+    if (!p) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, p.error()});
+    }
+    StmtHandle st = std::move(*p);
+    const int rc = sqlite3_step(st.get());
+    if (rc == SQLITE_DONE) {
+        // index.go:459-461: no rows means no timer, not an error.
+        return std::optional<std::chrono::system_clock::time_point>{
+            std::nullopt};
+    }
+    if (rc != SQLITE_ROW) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+    }
+    const std::string raw = ColText(st.get(), 0);
+    // index.go:465-468: parse, wrapping as Go's 'index: bad
+    // next_retry_at %q: %w'. The inner text is the codec's parse
+    // message (Go carries time.Parse's); the quoted raw cell follows
+    // the house "index corrupt ..." quoting shape.
+    auto pt = store::ParseTimestamp(raw);
+    if (!pt) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Io,
+            "index: bad next_retry_at \"" + raw + "\": " + pt.error()});
+    }
+    return std::optional<std::chrono::system_clock::time_point>{*pt};
+}
+
+std::expected<std::vector<TagCount>, StoreError> Index::Tags() {
+    std::lock_guard lock(impl_->mu);
+    if (!impl_->db) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "index: database closed"});
+    }
+    // index.go:500-502: distinct tags, per-note counts, stable order.
+    const std::vector<Bound> no_args;
+    auto p = PrepareBound(
+        impl_->db,
+        "SELECT tag, COUNT(DISTINCT note_id) FROM tags GROUP BY tag "
+        "ORDER BY COUNT(DISTINCT note_id) DESC, tag ASC",
+        no_args);
+    if (!p) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, p.error()});
+    }
+    std::vector<TagCount> out;  // index.go:507: never nil
+    StmtHandle st = std::move(*p);
+    for (;;) {
+        const int rc = sqlite3_step(st.get());
+        if (rc == SQLITE_ROW) {
+            out.push_back(TagCount{ColText(st.get(), 0),
+                                   sqlite3_column_int(st.get(), 1)});
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+        }
+    }
+    return out;
+}
+
 std::string Index::PragmaValue(std::string_view name) {
     // Whitelist guard: the name is interpolated into the statement, so
     // only the charset the pinned pragma names use is admitted.

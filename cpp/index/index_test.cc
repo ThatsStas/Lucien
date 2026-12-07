@@ -670,5 +670,298 @@ TEST_F(IndexTest, QueryLimitOffsetAndClamp) {
     EXPECT_LE(res->notes.size(), 1000u);
 }
 
+// --- slice 3.3: discovery + tag aggregation --------------------------------
+
+// Joins discovered ids with commas, the Go tests' strings.Join idiom.
+std::string JoinedIds(const std::vector<std::string>& ids) {
+    std::string out;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i > 0) out += ",";
+        out += ids[i];
+    }
+    return out;
+}
+
+// TestDiscoverDue (index_test.go:310-354) fixture-for-fixture: pending
+// notes whose retry time has arrived, oldest first; running/failed/rest
+// states stay undiscovered; a flipped retry timer brings LATER into the
+// set; the limit trims from the oldest end.
+TEST_F(IndexTest, DiscoverDueReturnsOldestPendingFirst) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto old_note = MkNote("OLD", -100, {"alpha"});
+    auto mid = MkNote("MID", -50, {"beta"});
+    auto later = MkNote("LATER", 0, {"gamma"});
+    later.processing.next_retry_at = kBase + std::chrono::seconds(3600);
+    auto run = MkNote("RUN", 0, {"delta"});
+    run.processing.status = std::string(domain::StatusRunning);
+    auto fail = MkNote("FAIL", 0, {"epsilon"});
+    fail.processing.status = std::string(domain::StatusFailed);
+    auto rest = MkNote("REST", 0, {"zeta"});
+    rest.processing.step = std::string(domain::StepNone);
+    for (const auto* n : {&old_note, &mid, &later, &run, &fail, &rest}) {
+        ASSERT_TRUE(x->Upsert(*n).has_value());
+    }
+    auto got = x->DiscoverDue(kBase, 32);
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    EXPECT_EQ(JoinedIds(*got), "OLD,MID");
+    // When its retry time arrives, LATER becomes due.
+    later.processing.next_retry_at = kBase - std::chrono::seconds(1);
+    ASSERT_TRUE(x->Upsert(later).has_value());
+    got = x->DiscoverDue(kBase, 32);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(JoinedIds(*got), "OLD,MID,LATER");
+    got = x->DiscoverDue(kBase, 1);
+    ASSERT_TRUE(got.has_value());
+    ASSERT_EQ(got->size(), 1u);
+    EXPECT_EQ((*got)[0], "OLD");
+}
+
+// A non-positive limit reads as the worker default 32 (index.go:428-430);
+// forty due notes prove the clamp bites from both sides. Which 32 win is
+// unspecified (equal created stamps), so only the count is asserted.
+TEST_F(IndexTest, DiscoverDueClampsNonPositiveLimit) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    for (int i = 0; i < 40; ++i) {
+        ASSERT_TRUE(
+            x->Upsert(MkNote("N" + std::to_string(i), 0, {"t"})).has_value());
+    }
+    auto got = x->DiscoverDue(kBase, 0);
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    EXPECT_EQ(got->size(), 32u);
+    got = x->DiscoverDue(kBase, -5);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_EQ(got->size(), 32u);
+}
+
+// An empty database discovers nothing without erroring.
+TEST_F(IndexTest, DiscoverDueEmptyDatabaseSucceedsWithEmptyList) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto got = x->DiscoverDue(kBase, 32);
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    EXPECT_TRUE(got->empty());
+}
+
+// TestEarliestRetry (index_test.go:499-536): the soonest FUTURE timer
+// among pending discoverables wins; past-due, untimered, non-pending and
+// rest-state notes contribute nothing; removing the timer notes empties
+// the wakeup (nullopt, not an error).
+TEST_F(IndexTest, EarliestRetryPicksSoonestFutureTimer) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto put = [&](const std::string& id, const std::string& step,
+                   const std::string& status, long retry_off,
+                   bool with_timer) {
+        auto n = MkNote(id, 0, {"t"});
+        n.processing.step = step;
+        n.processing.status = status;
+        if (with_timer) {
+            n.processing.next_retry_at =
+                kBase + std::chrono::seconds(retry_off);
+        }
+        ASSERT_TRUE(x->Upsert(n).has_value());
+    };
+    put("SOON", std::string(domain::StepTag),
+        std::string(domain::StatusPending), 5, true);
+    put("LATE", std::string(domain::StepTag),
+        std::string(domain::StatusPending), 60, true);
+    put("PASTDUE", std::string(domain::StepTag),
+        std::string(domain::StatusPending), -5, true);  // due: next pass
+    put("NULLR", std::string(domain::StepTag),
+        std::string(domain::StatusPending), 0, false);  // no timer
+    put("RUNT", std::string(domain::StepTag),
+        std::string(domain::StatusRunning), 10, true);  // not pending
+    put("FAILT", std::string(domain::StepTag),
+        std::string(domain::StatusFailed), 10, true);
+    put("RESTT", std::string(domain::StepNone),
+        std::string(domain::StatusPending), 10, true);  // rest state
+
+    auto got = x->EarliestRetry(kBase);
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    ASSERT_TRUE(got->has_value());
+    EXPECT_EQ(**got, kBase + std::chrono::seconds(5));
+
+    // With the pending timer notes gone no wakeup remains: NULLR has no
+    // timer, RUNT/FAILT are not pending, RESTT is the rest state.
+    ASSERT_TRUE(x->Remove("SOON").has_value());
+    ASSERT_TRUE(x->Remove("LATE").has_value());
+    ASSERT_TRUE(x->Remove("PASTDUE").has_value());
+    got = x->EarliestRetry(kBase);
+    ASSERT_TRUE(got.has_value());
+    EXPECT_FALSE(got->has_value());
+}
+
+// A corrupt retry cell fails with the Go-shaped wrap (index.go:465-468
+// carries time.Parse's inner text; here the codec's). The garbage sorts
+// lexicographically ABOVE the bound ('n' > '2'), so the SQL filter lets
+// it through to the parser.
+TEST_F(IndexTest, EarliestRetryCorruptCellWrapsWithCodecInner) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    ASSERT_TRUE(x->Upsert(MkNote("01A", 0, {"alpha"})).has_value());
+    {
+        sqlite3* h = nullptr;
+        ASSERT_EQ(sqlite3_open(DbPath().c_str(), &h), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(
+                      h,
+                      "UPDATE notes SET next_retry_at='not a timestamp' "
+                      "WHERE id='01A'",
+                      nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+        sqlite3_close(h);
+    }
+    auto got = x->EarliestRetry(kBase);
+    ASSERT_FALSE(got.has_value());
+    EXPECT_EQ(got.error().message.rfind(
+                  "index: bad next_retry_at \"not a timestamp\": ", 0),
+              0u)
+        << got.error().message;
+}
+
+// TestTagsAggregation (index_test.go:541-572): distinct tag to number of
+// indexed notes carrying it, count desc then tag asc; Remove drops a
+// note's contribution (the index is the only source, no file IO).
+TEST_F(IndexTest, TagsAggregateCountDescThenTagAsc) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto a = MkNote("01A", 0, {"alpha"});
+    a.tags = {{"kernel", "agent"}, {"idea", "human"}};
+    auto b = MkNote("01B", 1, {"beta"});
+    b.tags = {{"kernel", "human"}};
+    auto c = MkNote("01C", 2, {"gamma"});  // no tags at all
+    ASSERT_TRUE(x->Upsert(a).has_value());
+    ASSERT_TRUE(x->Upsert(b).has_value());
+    ASSERT_TRUE(x->Upsert(c).has_value());
+    auto got = x->Tags();
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    ASSERT_EQ(got->size(), 2u);
+    EXPECT_EQ((*got)[0].tag, "kernel");
+    EXPECT_EQ((*got)[0].count, 2);
+    EXPECT_EQ((*got)[1].tag, "idea");
+    EXPECT_EQ((*got)[1].count, 1);
+    ASSERT_TRUE(x->Remove("01A").has_value());
+    got = x->Tags();
+    ASSERT_TRUE(got.has_value());
+    ASSERT_EQ(got->size(), 1u);
+    EXPECT_EQ((*got)[0].tag, "kernel");
+    EXPECT_EQ((*got)[0].count, 1);
+}
+
+// Equal counts order alphabetically (index.go:502's tag ASC tie-break).
+TEST_F(IndexTest, TagsTieBreaksAlphabetically) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto n = MkNote("01A", 0, {"t"});
+    n.tags = {{"zebra", "agent"}, {"apple", "agent"}, {"mango", "agent"}};
+    ASSERT_TRUE(x->Upsert(n).has_value());
+    auto got = x->Tags();
+    ASSERT_TRUE(got.has_value());
+    ASSERT_EQ(got->size(), 3u);
+    EXPECT_EQ((*got)[0].tag, "apple");
+    EXPECT_EQ((*got)[1].tag, "mango");
+    EXPECT_EQ((*got)[2].tag, "zebra");
+}
+
+// An empty database yields an EMPTY VECTOR, never a failure: the API
+// serializes [] not null (index.go:507's never-nil promise).
+TEST_F(IndexTest, TagsEmptyDatabaseSucceedsWithEmptyVector) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    auto got = x->Tags();
+    ASSERT_TRUE(got.has_value()) << (got ? "" : got.error().message);
+    EXPECT_TRUE(got->empty());
+}
+
+// The closed-database coinage covers the discovery surface too.
+TEST_F(IndexTest, DiscoveryMethodsAfterCloseCoinage) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    x->Close();
+    auto d = x->DiscoverDue(kBase, 32);
+    ASSERT_FALSE(d.has_value());
+    EXPECT_EQ(d.error().message, "index: database closed");
+    auto e = x->EarliestRetry(kBase);
+    ASSERT_FALSE(e.has_value());
+    EXPECT_EQ(e.error().message, "index: database closed");
+    auto t = x->Tags();
+    ASSERT_FALSE(t.has_value());
+    EXPECT_EQ(t.error().message, "index: database closed");
+}
+
+// --- 3.2-R2 informational folds ---------------------------------------------
+
+// The backslash LIKE arm, end to end (3.2-R2 INF-2): EscapeLike doubles
+// backslashes, so with ESCAPE '\' the pattern %\\%% demands a literal
+// backslash and the decoy note holding a raw '%' stays out. A dropped
+// escape would INVERT the result (the pattern would demand a literal
+// '%'), which is what makes the pair discriminating.
+TEST_F(IndexTest, QLikeBackslashDecoyDiscriminatesTheEscapeArm) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    ASSERT_TRUE(x->Upsert(MkNote("BSH", 0, {"a\\b"})).has_value());
+    ASSERT_TRUE(x->Upsert(MkNote("PCNT", 0, {"100% cotton"})).has_value());
+    auto res = x->Query(Filters{.now = kBase, .q = "\\"});
+    ASSERT_TRUE(res.has_value());
+    EXPECT_EQ(res->total, 1);
+    ASSERT_EQ(res->notes.size(), 1u);
+    EXPECT_EQ(res->notes[0].id, "BSH");
+}
+
+// The passthrough side and the exact 200/201 flip (3.2-R2 INF-3): at or
+// under 200 decoded runes the ORIGINAL bytes survive (invalid included,
+// no U+FFFD substitution); at 201 the truncation branch engages and the
+// 201st rune is cut before any sanitization sees it.
+TEST_F(IndexTest, SnippetPassthroughSideAndFlipBoundary) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    std::string raw;  // 150 ASCII + one invalid byte = 151 runes
+    raw.reserve(151);
+    for (int i = 0; i < 150; ++i) raw += "a";
+    raw += "\xff";
+    ASSERT_TRUE(x->Upsert(MkNote("PASS", 0, {raw})).has_value());
+    std::string exact;  // 199 ASCII + one invalid byte = 200 runes
+    exact.reserve(200);
+    for (int i = 0; i < 199; ++i) exact += "b";
+    exact += "\xff";
+    ASSERT_TRUE(x->Upsert(MkNote("EXACT", 1, {exact})).has_value());
+    std::string over;  // 200 ASCII + one invalid byte = 201 runes
+    over.reserve(201);
+    for (int i = 0; i < 200; ++i) over += "c";
+    over += "\xff";
+    ASSERT_TRUE(x->Upsert(MkNote("OVER", 2, {over})).has_value());
+    auto res = x->Query(Filters{.now = kBase});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->total, 3);
+    for (const auto& s : res->notes) {
+        if (s.id == "PASS") { EXPECT_EQ(s.snippet, raw); }
+        if (s.id == "EXACT") { EXPECT_EQ(s.snippet, exact); }
+        if (s.id == "OVER") { EXPECT_EQ(s.snippet, std::string(200, 'c')); }
+    }
+}
+
+// Inside the truncation branch a damaged rune re-encodes as U+FFFD
+// (3.2-R2 INF-3 companion): 250 decoded runes with an invalid byte at
+// position 10 cut to 9 'd' + EF BF BD + 190 'e'.
+TEST_F(IndexTest, SnippetTruncationReEncodesDamagedRunes) {
+    auto x = OpenIndex();
+    ASSERT_TRUE(x != nullptr);
+    std::string dmg;
+    dmg += std::string(9, 'd');
+    dmg += "\xff";  // rune #10, damaged
+    dmg += std::string(240, 'e');
+    ASSERT_TRUE(x->Upsert(MkNote("DMG", 0, {dmg})).has_value());
+    auto res = x->Query(Filters{.now = kBase});
+    ASSERT_TRUE(res.has_value());
+    ASSERT_EQ(res->total, 1);
+    ASSERT_EQ(res->notes.size(), 1u);
+    std::string want;
+    want += std::string(9, 'd');
+    want += "\xef\xbf\xbd";  // U+FFFD
+    want += std::string(190, 'e');
+    EXPECT_EQ(res->notes[0].snippet, want);
+}
+
 }  // namespace
 }  // namespace lucien::index
