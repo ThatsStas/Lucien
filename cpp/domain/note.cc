@@ -36,6 +36,8 @@ constexpr Chain CHAINS[] = {
     {"ribbon", {StepTag, StepEmbed, StepNone}, 2},
 };
 
+}  // namespace
+
 // Mimics Go's %q for the values that reach these messages: printable ASCII
 // passes through, quote, backslash, the C0 controls (letter escapes where
 // Go has them, \xNN otherwise) and DEL get escaped. KNOWN GAPS, tracked in
@@ -45,7 +47,9 @@ constexpr Chain CHAINS[] = {
 // both through raw. The blast radius is error-text rendering only; the
 // upgrade to rune-aware quoting lands with the API slice, where the
 // malformed-byte policy (passthrough vs \ufffd substitution) must match
-// the phase-2 codec's decode rule.
+// the phase-2 codec's decode rule. Exported for the store slice, whose
+// sentinel messages (invalid source kind, unsupported audio format, id
+// field mismatch) render values with Go's %q verb too.
 std::string QuoteGo(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 2);
@@ -95,8 +99,6 @@ std::string QuoteGo(std::string_view s) {
     out += '"';
     return out;
 }
-
-}  // namespace
 
 bool IsValidState(std::string_view s) { return Contains(STATES, s); }
 bool IsValidSourceKind(std::string_view s) { return Contains(SOURCE_KINDS, s); }

@@ -34,14 +34,15 @@ branch `cpp-port`, commit `953484a`.
 |---|---|---|---|---|---|
 | `cmd/lucien/main.go` | 145 | `cpp/app` | phase 4 | 3.1 | flags, wiring order, `addr=` stderr contract, signals, shutdown |
 | `internal/config/config.go` | 191 | `cpp/config` | landed | 12 | typed TOML config, defaults, validation; toml++ (BCR 3.4.0.bcr.1) plays BurntSushi's role, port notes in plan phase 1 |
-| `internal/notestore/note.go` | 175 | `cpp/domain` | landed | 3.2 | note schema types and validation rules (ContentHash lands with the phase-2 store slice) |
-| `internal/notestore/store.go` | 817 | `cpp/store` | phase 2 | 3.1, 10 | JSON codec (landed: `cpp/store/codec`, byte-parity vs golden corpus), atomic writes, CRUD, claim/complete/fail, trash, dedup |
-| `internal/notestore/git.go`, `vcs_null.go` | 141 | `cpp/store` (git executor) | phase 2 | 10 | git CLI spawn, commit-message grammar |
+| `internal/notestore/note.go` | 175 | `cpp/domain` | landed | 3.2 | note schema types and validation rules; `QuoteGo` exported for the store's sentinel messages (ContentHash landed with `cpp/store`) |
+| `internal/notestore/store.go` | 817 | `cpp/store` | phase 2 | 3.1, 10 | JSON codec (landed: `cpp/store/codec`, byte-parity vs golden corpus), atomic writes (landed: `cpp/store/writer`), ContentHash (landed: `cpp/store/content_hash`), Init/Create/Read/All + persist order (landed: `cpp/store/store`, one mutex serializing all public ops — disclosed hardening vs Go's bare MonotonicEntropy), claim/complete/fail, trash, dedup pending; logging deferred with the git executor |
+| `internal/notestore/git.go`, `vcs_null.go` | 141 | `cpp/store` (git executor) | phase 2 | 10 | git CLI spawn, commit-message grammar; the NullVCS/NullIndex recording doubles landed inside `cpp/store/store` (`RecordingVcs`/`RecordingIndex`) |
 | `internal/index/index.go` | 516 | `cpp/index` | phase 3 | 9 | SQLite cache, FTS5, discovery and list queries, reindex |
 | `internal/worker/worker.go` | 468 | `cpp/worker` | phase 5 | 4, 6, 7.1 | chain runner, backoff, wake, boot reset |
 | `internal/api/server.go` | 765 | `cpp/api` | phase 4 | 5 | routing, bearer auth, nine handlers, multipart upload |
 | `tests/stubs/stub_whisper/main.go` | 196 | `cpp/testing/stub_whisper` | phase 5 | 13 | fake whisper server: modes ok, error500, error422, refuse, delay |
 | (dependency `oklog/ulid/v2`) | n/a | `cpp/ulid` | landed | 3.1 | monotonic ULID generator and parser; `Parse` validates strictly by design (oklog ParseStrict semantics) where the Go store's gate call is non-strict, see `ulid.h` |
+| (dependency `crypto/sha256`) | n/a | `cpp/third_party/sha256` | landed | 3.1 | vendored PicoSHA2 (MIT, provenance in `PROVENANCE.md`) behind a facade; differential-tested against the Go oracle (padding sweep + ContentHash vectors) |
 | `tests/internal/testutil/testutil.go` | 177 | `cpp/testing` | phases 1-5 | 13 | shared test helpers |
 
 The whisper adapter itself lives inside `internal/worker/worker.go` today

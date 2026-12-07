@@ -42,6 +42,11 @@ bool IsValidStatus(std::string_view s);
 std::string FirstStep(std::string_view sourceKind);
 std::string NextStep(std::string_view sourceKind, std::string_view current);
 
+// Renders s the way Go's %q verb renders it inside error messages (quoted,
+// C0 controls escaped). Shared by the domain validators and the store's
+// sentinel messages; the known Unicode gaps are tracked in plan phase 4.
+std::string QuoteGo(std::string_view s);
+
 struct Tag {
     std::string name;
     std::string by;  // "agent" | "human"

@@ -8,6 +8,8 @@ cc_library(
     name = "ulid",
     srcs = ["ulid.cc"],
     hdrs = ["ulid.h"],
+    # The store (phase 2) depends on the id generator and the Read gate.
+    visibility = ["//visibility:public"],
 )
 
 cc_test(

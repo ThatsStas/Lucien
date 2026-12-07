@@ -1,0 +1,482 @@
+#include "store.h"
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "codec.h"
+#include "content_hash.h"
+#include "writer.h"
+
+namespace lucien::store {
+namespace {
+
+namespace fs = std::filesystem;
+
+// Flattened IO error text: the errno reason only (errors.h discloses the
+// divergence from Go's nested *fs.PathError shape).
+StoreError IoFlatten(int err_no) {
+    return StoreError{StoreErrorKind::Io,
+                      std::generic_category().message(err_no)};
+}
+
+// Floors an instant to whole seconds, mirroring Go's Truncate(time.Second)
+// (toward minus infinity). C++'s % follows the dividend's sign, so the
+// negative regime folds the remainder explicitly.
+Clock::time_point TruncateToSecond(Clock::time_point tp) {
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        tp.time_since_epoch()).count();
+    std::int64_t floored;
+    if (ns >= 0) {
+        floored = ns - ns % 1000000000;
+    } else {
+        floored = ns - (((ns % 1000000000) + 1000000000) % 1000000000);
+    }
+    return Clock::time_point(std::chrono::nanoseconds(floored));
+}
+
+// Creates `leaf` and every MISSING ancestor at 0700, pinning each level
+// it creates to owner-only afterwards; existing levels keep their modes.
+// Mirrors Go's os.MkdirAll(path, 0o700) (store.go:90), which creates the
+// whole missing chain private. std::filesystem::create_directories takes
+// no mode and gives every level the process default (0777 & ~umask),
+// which would leave the chain above the notes directory group- and
+// world-traversable. The post-create pin makes each created level hold
+// under any umask, matching the leaf pin in Init. A level that already
+// exists (or appears mid-walk) is left alone, as MkdirAll leaves it.
+[[nodiscard]] std::expected<void, std::string> CreatePrivateChain(
+    const fs::path& leaf) {
+    std::vector<fs::path> missing;  // deepest first
+    for (fs::path p = leaf; !p.empty(); p = p.parent_path()) {
+        std::error_code eec;
+        const bool present = fs::exists(p, eec);
+        if (eec) {
+            return std::unexpected(eec.message());
+        }
+        if (present) {
+            break;
+        }
+        missing.push_back(p);
+    }
+    // Create shallowest first so each level's parent exists by then.
+    for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+        std::error_code mec;
+        if (!fs::create_directory(*it, mec)) {
+            if (mec && mec != std::errc::file_exists) {
+                return std::unexpected(mec.message());
+            }
+            continue;  // raced with another creator: leave it alone
+        }
+        std::error_code pec;
+        fs::permissions(*it, fs::perms::owner_all,
+                        fs::perm_options::replace, pec);
+        if (pec) {
+            return std::unexpected(pec.message());
+        }
+    }
+    return {};
+}
+
+// Go's strings.TrimSpace is Unicode-aware; this port trims the ASCII
+// whitespace repertoire only. DISCLOSED, at both call sites:
+// - The Create text gate: a note text consisting solely of non-ASCII
+//   Unicode whitespace (NBSP, NEL, U+2000..U+200A, U+3000, ...) is
+//   accepted here and rejected by Go.
+// - NormExt: an audio extension padded with exotic Unicode whitespace
+//   (e.g. "m4a" + NBSP) normalises to "m4a" in Go and is accepted, but
+//   fails the extension set here with UnsupportedAudio — the inverse
+//   direction, consistent with the loud-rejection posture.
+// Store-produced files never carry either shape.
+std::string_view TrimAsciiSpace(std::string_view s) {
+    const auto is_space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
+               c == '\r';
+    };
+    while (!s.empty() && is_space(s.front())) s.remove_prefix(1);
+    while (!s.empty() && is_space(s.back())) s.remove_suffix(1);
+    return s;
+}
+
+// store.go:763-769: lower(strip-leading-dot(trim(ext))), then membership
+// in audioExts. The error quotes the NORMALISED ext with Go's %q.
+// DISCLOSED nuance: the lowering is byte-wise (ASCII repertoire), while
+// Go's strings.ToLower is rune-aware. Membership outcomes are identical
+// (all five extensions are pure ASCII and no Unicode case-fold collides
+// with them); only the %-quoted rejection text for non-ASCII extensions
+// can differ.
+std::expected<std::string, StoreError> NormExt(std::string_view ext) {
+    std::string e(TrimAsciiSpace(ext));
+    if (!e.empty() && e[0] == '.') e.erase(0, 1);
+    for (char& c : e) {
+        c = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(c)));
+    }
+    static constexpr std::array<std::string_view, 5> kAudioExts{
+        "m4a", "mp3", "wav", "ogg", "flac"};
+    for (const auto allowed : kAudioExts) {
+        if (allowed == std::string_view(e)) return e;
+    }
+    return std::unexpected(StoreError{
+        StoreErrorKind::UnsupportedAudio,
+        "unsupported audio format: " + domain::QuoteGo(e)});
+}
+
+}  // namespace
+
+// --- recording doubles (vcs_null.go counterparts) --------------------------
+
+std::expected<void, StoreError> RecordingVcs::Init() {
+    std::lock_guard lock(mu_);
+    ++inits_;
+    return {};
+}
+
+std::expected<void, StoreError> RecordingVcs::CommitPaths(
+    const std::vector<std::string>& paths, const std::string& message) {
+    std::lock_guard lock(mu_);
+    commits_.push_back(RecordedCommit{paths, message});
+    return {};
+}
+
+int RecordingVcs::Inits() const {
+    std::lock_guard lock(mu_);
+    return inits_;
+}
+
+std::vector<RecordedCommit> RecordingVcs::Commits() const {
+    std::lock_guard lock(mu_);
+    return commits_;
+}
+
+std::expected<void, StoreError> RecordingIndex::Upsert(const domain::Note& n) {
+    std::lock_guard lock(mu_);
+    upserts_.push_back(n);
+    return {};
+}
+
+std::expected<void, StoreError> RecordingIndex::Remove(const std::string& id) {
+    std::lock_guard lock(mu_);
+    removals_.push_back(id);
+    return {};
+}
+
+std::vector<domain::Note> RecordingIndex::Upserts() const {
+    std::lock_guard lock(mu_);
+    return upserts_;
+}
+
+std::vector<std::string> RecordingIndex::Removals() const {
+    std::lock_guard lock(mu_);
+    return removals_;
+}
+
+// --- Store -------------------------------------------------------------------
+
+Store::Store(std::filesystem::path dir, Vcs& vcs, Index& idx)
+    : dir_(std::move(dir)),
+      vcs_(vcs),
+      idx_(idx),
+      clock_(Clock::now),
+      monotonic_(entropy_source_, 0) {}
+
+void Store::SetClock(std::function<Clock::time_point()> clock) {
+    clock_ = std::move(clock);
+}
+
+void Store::SetWorkerWake(std::function<void()> wake) {
+    on_mutation_ = std::move(wake);
+}
+
+Clock::time_point Store::Now() {
+    std::lock_guard lock(mu_);
+    return TruncateToSecond(clock_());
+}
+
+Clock::time_point Store::now_locked() {
+    return TruncateToSecond(clock_());
+}
+
+std::filesystem::path Store::note_path(const std::string& id) const {
+    return dir_ / (id + ".json");
+}
+
+std::expected<void, StoreError> Store::Init() {
+    std::lock_guard lock(mu_);
+    // Go's MkdirAll(0o700) creates the notes directory AND every missing
+    // ancestor at 0o700, leaving existing levels untouched;
+    // CreatePrivateChain reproduces that (std's create_directories would
+    // give the intermediate levels the process-default mode). One
+    // hardening twist, disclosed: the LEAF is additionally re-pinned on
+    // every boot, resetting the mode of an already-existing directory
+    // (Go's MkdirAll would preserve it). Tightening is safe and
+    // idempotent, and the notes directory must never be group- or
+    // world-accessible. Created levels are pinned after mkdir so the
+    // result holds under ANY umask (a umask carrying user bits would
+    // subtract them from a bare 0700 request).
+    if (auto r = CreatePrivateChain(dir_); !r) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "notes dir: " + r.error()});
+    }
+    std::error_code ec;
+    fs::permissions(dir_, fs::perms::owner_all, fs::perm_options::replace, ec);
+    if (ec) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "notes dir: " + ec.message()});
+    }
+    const auto trash = dir_ / ".trash";
+    if (auto r = CreatePrivateChain(trash); !r) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "trash dir: " + r.error()});
+    }
+    fs::permissions(trash, fs::perms::owner_all, fs::perm_options::replace, ec);
+    if (ec) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "trash dir: " + ec.message()});
+    }
+    return vcs_.Init();
+}
+
+std::string Store::newID() {
+    // Monotonic entropy guarantees strictly increasing ids even when the
+    // clock is frozen (tests). Mirrors store.go:651-660: on the
+    // hypothetical MonotonicOverflow, ulid.Make's role is a fresh
+    // non-monotonic id from the same OS source.
+    const auto ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            clock_().time_since_epoch()).count());
+    if (auto id = ulid::New(ms, monotonic_); id) {
+        return ulid::ToString(*id);
+    }
+    ulid::Id fallback{};
+    const auto masked = ms & ulid::kMaxTime;
+    for (std::size_t i = 0; i < 6; ++i) {
+        fallback[i] =
+            static_cast<unsigned char>((masked >> (8 * (5 - i))) & 0xFF);
+    }
+    entropy_source_.Fill(std::span<unsigned char>(fallback.data() + 6, 10));
+    return ulid::ToString(fallback);
+}
+
+std::expected<domain::Note, StoreError> Store::Create(
+    const CreateRequest& req) {
+    std::lock_guard lock(mu_);
+
+    // Gates, store.go:118-136, in order.
+    if (!domain::IsValidSourceKind(req.source_kind)) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Validation,
+            "invalid source kind " + domain::QuoteGo(req.source_kind)});
+    }
+    std::string ext;
+    if (req.source_kind == "text") {
+        if (TrimAsciiSpace(req.text).empty()) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Validation,
+                "text note requires non-empty text"});
+        }
+    } else if (req.source_kind == "audio") {
+        if (!req.audio.has_value()) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Validation, "audio note requires audio data"});
+        }
+        auto normalized = NormExt(req.audio_ext);
+        if (!normalized) return std::unexpected(normalized.error());
+        ext = std::move(*normalized);
+    }
+
+    // Assembly, store.go:138-164.
+    const std::string state = req.state.empty() ? "inbox" : req.state;
+    const auto now = now_locked();  // mu_ already held by Create
+    domain::Note n;
+    n.id = newID();
+    n.created = now;
+    n.modified = now;
+    n.state = state;
+    n.state_changed_at = now;
+    n.tags = req.tags;  // empty vector emits [] like Go's nil->[] repair
+    n.priority = req.priority;
+    n.source.kind = req.source_kind;
+    n.processing.step = domain::FirstStep(req.source_kind);
+    n.processing.status = std::string(domain::StatusPending);
+    if (req.remind_at) n.remind_at = TruncateToSecond(*req.remind_at);
+    if (req.defer_until) n.defer_until = TruncateToSecond(*req.defer_until);
+    n.dedup.resaved = {};
+    if (req.source_kind == "text") {
+        domain::Entry e;
+        e.id = 1;
+        e.ts = now;
+        e.kind = "text";
+        e.text = req.text;
+        n.entries = {e};
+    }
+    n.dedup.content_hash = ContentHash(n.entries);
+    if (auto v = domain::Validate(n); !v) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Validation, v.error()});
+    }
+
+    // Side effects, store.go:169-184: audio buffer BEFORE the JSON, one
+    // commit, dual rollback removes on persist failure.
+    std::vector<std::string> paths{n.id + ".json"};
+    if (req.source_kind == "audio") {
+        const std::string buf_name = n.id + ".1." + ext;
+        const std::span<const std::byte> audio_bytes{*req.audio};
+        if (auto w = WriteAtomic(dir_ / buf_name, audio_bytes); !w) {
+            return std::unexpected(w.error());
+        }
+        paths.push_back(buf_name);
+    }
+    if (auto p = persist(n, paths, "add note " + n.id, true, true); !p) {
+        if (req.source_kind == "audio") {  // no partial state on failure
+            std::error_code ignored;
+            fs::remove(dir_ / (n.id + ".1." + ext), ignored);
+            fs::remove(note_path(n.id), ignored);
+        }
+        return std::unexpected(p.error());
+    }
+    return n;
+}
+
+std::expected<domain::Note, StoreError> Store::read_locked(
+    const std::string& id) {
+    // store.go:193-215. The ULID gate is STRICT in C++ (disclosed in
+    // ulid.h): ids become filenames, so anything that is not a
+    // well-formed ULID can never name a note and must not reach the path
+    // join (traversal guard).
+    if (!ulid::Parse(id)) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::NotFound, "note not found: " + id});
+    }
+    const auto path = note_path(id);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) {
+            return std::unexpected(
+                StoreError{StoreErrorKind::NotFound, "note not found: " + id});
+        }
+        return std::unexpected(IoFlatten(errno));
+    }
+    std::string content;
+    char buf[65536];
+    for (;;) {
+        const auto nr = ::read(fd, buf, sizeof buf);
+        if (nr < 0) {
+            const int err = errno;
+            // EINTR retries on the SAME descriptor, like Go's os.ReadFile
+            // and the writer's write loop: closing here would strand the
+            // retry on a closed (possibly recycled) fd number.
+            if (err == EINTR) continue;
+            ::close(fd);
+            return std::unexpected(IoFlatten(err));
+        }
+        if (nr == 0) break;
+        content.append(buf, static_cast<std::size_t>(nr));
+    }
+    ::close(fd);
+
+    auto note = DeserializeNote(content);
+    if (!note) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Corrupt,
+            "corrupt note file: " + id + ": " + note.error()});
+    }
+    if (note->id != id) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Corrupt,
+            "corrupt note file: " + id + ": id field is " +
+                domain::QuoteGo(note->id)});
+    }
+    if (auto v = domain::Validate(*note); !v) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Corrupt, "corrupt note file: " + id + ": " +
+                                         v.error()});
+    }
+    return *note;
+}
+
+std::expected<domain::Note, StoreError> Store::Read(const std::string& id) {
+    std::lock_guard lock(mu_);
+    return read_locked(id);
+}
+
+std::expected<AllResult, StoreError> Store::All() {
+    std::lock_guard lock(mu_);
+    // Go's ReadDir returns entries SORTED by filename; the C++ iterator
+    // is unordered, so collect and sort (store.go:628-634).
+    std::vector<std::string> names;
+    std::error_code ec;
+    fs::directory_iterator it(dir_, ec), end;
+    if (ec) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+    }
+    for (; it != end; it.increment(ec)) {
+        if (ec) {
+            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+        }
+        names.push_back(it->path().filename().string());
+    }
+    std::sort(names.begin(), names.end());
+
+    AllResult result;
+    for (const auto& name : names) {
+        // Skip dirs, non-.json and dot-prefixed names (store.go:635).
+        // The dir test uses the ENTRY's own type (symlink_status), not
+        // the target's: Go's DirEntry.IsDir reflects the dirent, so a
+        // symlink-to-directory flows into Read and fails there, exactly
+        // like the Go tree.
+        std::error_code pec;
+        const auto st = fs::symlink_status(dir_ / name, pec);
+        if (!pec && fs::is_directory(st)) continue;
+        if (name.starts_with(".") || !name.ends_with(".json")) continue;
+        const std::string id =
+            name.substr(0, name.size() - std::string_view(".json").size());
+        auto note = read_locked(id);
+        if (!note) {
+            // Go wraps per file: "<filename>: <inner error>"; the healthy
+            // notes still return.
+            result.errors.push_back(name + ": " + note.error().message);
+            continue;
+        }
+        result.notes.push_back(std::move(*note));
+    }
+    return result;
+}
+
+std::expected<void, StoreError> Store::persist(
+    const domain::Note& n, const std::vector<std::string>& paths,
+    const std::string& msg, bool commit, bool wake) {
+    // DESIGN.md 2 order: atomic file write, index, commit, worker wake
+    // (store.go:664-686). The Go "note committed" log line is deferred
+    // with the git executor (store.h discloses): with NullVcs it would
+    // claim a commit that never ran.
+    const std::string data = SerializeNote(n);
+    const std::span<const std::byte> bytes(
+        reinterpret_cast<const std::byte*>(data.data()), data.size());
+    if (auto w = WriteAtomic(note_path(n.id), bytes); !w) {
+        return std::unexpected(w.error());
+    }
+    if (auto u = idx_.Upsert(n); !u) {
+        return std::unexpected(
+            StoreError{u.error().kind, "index upsert: " + u.error().message});
+    }
+    if (commit) {
+        if (auto c = vcs_.CommitPaths(paths, msg); !c) {
+            return std::unexpected(c.error());
+        }
+    }
+    if (wake && on_mutation_) {
+        on_mutation_();
+    }
+    return {};
+}
+
+}  // namespace lucien::store

@@ -1,0 +1,183 @@
+// Note store: the counterpart of internal/notestore.Store (store.go). Owns
+// the notes directory; every public operation is serialized by one mutex.
+//
+// DISCLOSED HARDENING: the Go store has no mutex and shares a bare
+// oklog MonotonicEntropy, which oklog documents as unsafe for concurrent
+// use (a latent race on concurrent Create). Plan phase 2: "The store
+// mutex lands here." This port serializes all public operations with one
+// std::mutex; contention is nil on a homelab and the invariant is cheap.
+//
+// Slice 2.2 scope: Init, Create, Read, All, the persist side-effect order
+// (DESIGN.md 2), the Vcs/Index seams with recording doubles, and the
+// clock/wake hooks. Later phase-2 slices land append/edit/delete/claim/
+// trash/git. LOGGING IS DEFERRED with the git executor: with NullVcs the
+// Go "note committed" log line would claim a commit that never ran, so
+// the line lands when commits become real.
+//
+// Carried disclosures: the Read gate uses the STRICT ulid::Parse (recorded
+// in ulid.h and the plan); IO error text is the flattened errno reason
+// (writer.h and errors.h).
+
+#ifndef LUCIEN_STORE_STORE_H
+#define LUCIEN_STORE_STORE_H
+
+#include <chrono>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "domain/note.h"
+#include "store/errors.h"
+#include "ulid/ulid.h"
+
+namespace lucien::store {
+
+using Clock = std::chrono::system_clock;
+
+// VCS abstracts versioning of the notes directory (store.go:35-38).
+// RecordingVcs records calls; Git is the production implementation (a
+// later phase-2 slice).
+class Vcs {
+  public:
+    virtual ~Vcs() = default;
+    virtual std::expected<void, StoreError> Init() = 0;
+    virtual std::expected<void, StoreError> CommitPaths(
+        const std::vector<std::string>& paths, const std::string& message) = 0;
+};
+
+// Index receives every mutation so query state stays current with the
+// files (store.go:43-46). Derived state: a failed update heals via
+// POST /v1/admin/reindex.
+class Index {
+  public:
+    virtual ~Index() = default;
+    virtual std::expected<void, StoreError> Upsert(const domain::Note& n) = 0;
+    virtual std::expected<void, StoreError> Remove(const std::string& id) = 0;
+};
+
+// Recording doubles mirroring vcs_null.go's NullVCS/NullIndex: they record
+// calls instead of performing them, so store tests assert the contract
+// (which paths, which message) without a repository. Thread-safe via an
+// internal mutex, like the Go originals.
+struct RecordedCommit {
+    std::vector<std::string> paths;
+    std::string message;
+};
+
+class RecordingVcs final : public Vcs {
+  public:
+    std::expected<void, StoreError> Init() override;
+    std::expected<void, StoreError> CommitPaths(
+        const std::vector<std::string>& paths, const std::string& message) override;
+    int Inits() const;
+    std::vector<RecordedCommit> Commits() const;
+
+  private:
+    mutable std::mutex mu_;
+    int inits_ = 0;
+    std::vector<RecordedCommit> commits_;
+};
+
+class RecordingIndex final : public Index {
+  public:
+    std::expected<void, StoreError> Upsert(const domain::Note& n) override;
+    std::expected<void, StoreError> Remove(const std::string& id) override;
+    std::vector<domain::Note> Upserts() const;
+    std::vector<std::string> Removals() const;
+
+  private:
+    mutable std::mutex mu_;
+    std::vector<domain::Note> upserts_;
+    std::vector<std::string> removals_;
+};
+
+// CreateRequest mirrors store.go:103-113. Audio is binary-safe: Go hands
+// writeAtomic an io.Reader, C++ takes the bytes.
+struct CreateRequest {
+    std::string source_kind;  // phase-1 API uses "text" and "audio"
+    std::string text;         // body for text notes
+    std::optional<std::vector<std::byte>> audio;
+    std::string audio_ext;  // "m4a" (leading dot optional); validated
+    std::vector<domain::Tag> tags;
+    std::string state;  // empty means inbox
+    int priority = 0;
+    std::optional<Clock::time_point> remind_at;
+    std::optional<Clock::time_point> defer_until;
+};
+
+// All()'s payload. Go joins the per-file errors into one error value;
+// C++ collects them per file ("<filename>: <wrapped msg>") so no
+// joined-string invention is needed. A directory-level failure (unreadable
+// notes dir) surfaces as the expected's unexpected instead.
+struct AllResult {
+    std::vector<domain::Note> notes;
+    std::vector<std::string> errors;
+};
+
+class Store {
+  public:
+    Store(std::filesystem::path dir, Vcs& vcs, Index& idx);
+
+    // Setters mirror store.go:77-81. Call before concurrent use. The
+    // clock and the wake hook run UNDER the store mutex (Create holds it
+    // across persist); neither may call back into Store — a synchronous
+    // re-entry would self-deadlock the non-recursive mutex.
+    void SetClock(std::function<Clock::time_point()> clock);
+    void SetWorkerWake(std::function<void()> wake);
+
+    // The store's canonical timestamp: second precision, so files serialize
+    // without fractional digits (store.go:85).
+    Clock::time_point Now();
+
+    // Prepares the notes directory (and .trash) and the VCS. Safe to call
+    // on an existing tree: the backend runs it at every boot (store.go:89).
+    std::expected<void, StoreError> Init();
+
+    // Writes a new note per DESIGN.md 5.1: assign id, write the audio
+    // buffer if any, write the JSON, update the index, one commit
+    // "add note <id>" (store.go:117).
+    std::expected<domain::Note, StoreError> Create(const CreateRequest& req);
+
+    // Loads a note by id. The ULID gate is the single traversal guard:
+    // anything that is not a well-formed ULID can never name a note and
+    // must not reach the path join (store.go:193).
+    std::expected<domain::Note, StoreError> Read(const std::string& id);
+
+    // Lists every note in the directory, sorted by name (Go's ReadDir
+    // order); per-file failures collect into AllResult::errors and the
+    // healthy notes still return (store.go:627).
+    std::expected<AllResult, StoreError> All();
+
+  private:
+    std::string newID();
+    std::expected<void, StoreError> persist(const domain::Note& n,
+                                            const std::vector<std::string>& paths,
+                                            const std::string& msg, bool commit,
+                                            bool wake);
+    // Read's body, for callers already holding mu_ (All iterates under
+    // one lock acquisition).
+    std::expected<domain::Note, StoreError> read_locked(const std::string& id);
+    // Now()'s body, for callers already holding mu_ (Create).
+    Clock::time_point now_locked();
+    std::filesystem::path note_path(const std::string& id) const;
+
+    std::filesystem::path dir_;
+    Vcs& vcs_;
+    Index& idx_;
+    std::function<Clock::time_point()> clock_;
+    std::function<void()> on_mutation_;
+    // Declaration order matters: the entropy source outlives the
+    // monotonic generator that borrows it.
+    ulid::RandomSource entropy_source_;
+    ulid::MonotonicEntropy monotonic_;
+    std::mutex mu_;
+};
+
+}  // namespace lucien::store
+
+#endif  // LUCIEN_STORE_STORE_H

@@ -23,3 +23,80 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# --- Slice 2.2: sha256 facade consumer, atomic writer, store skeleton ----
+
+cc_library(
+    name = "errors",
+    hdrs = ["errors.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "content_hash",
+    srcs = ["content_hash.cc"],
+    hdrs = ["content_hash.h"],
+    deps = [
+        "//domain:domain",
+        "//third_party/sha256:sha256",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "writer",
+    srcs = ["writer.cc"],
+    hdrs = ["writer.h"],
+    deps = [
+        ":errors",
+        "//ulid:ulid",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "store",
+    srcs = ["store.cc"],
+    hdrs = ["store.h"],
+    deps = [
+        ":codec",
+        ":content_hash",
+        ":errors",
+        ":writer",
+        "//domain:domain",
+        "//ulid:ulid",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "content_hash_test",
+    srcs = ["content_hash_test.cc"],
+    deps = [
+        ":content_hash",
+        "//third_party/sha256:sha256",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "writer_test",
+    srcs = ["writer_test.cc"],
+    deps = [
+        ":writer",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "store_test",
+    srcs = ["store_test.cc"],
+    deps = [
+        ":codec",
+        ":content_hash",
+        ":store",
+        "//domain:domain",
+        "//ulid:ulid",
+        "@googletest//:gtest_main",
+    ],
+)

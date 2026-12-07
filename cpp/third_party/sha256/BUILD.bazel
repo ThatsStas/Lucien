@@ -1,0 +1,29 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Vendored SHA-256 (PicoSHA2, MIT; provenance and selection rationale in
+# PROVENANCE.md). The vendored header compiles only inside the facade TU,
+# so its warning surface stays contained behind -Werror. Consumers depend
+# on :sha256, never on :picosha2 directly.
+
+cc_library(
+    name = "picosha2",
+    hdrs = ["picosha2.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "sha256",
+    srcs = ["sha256.cc"],
+    hdrs = ["sha256.h"],
+    deps = [":picosha2"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "sha256_test",
+    srcs = ["sha256_test.cc"],
+    deps = [
+        ":sha256",
+        "@googletest//:gtest_main",
+    ],
+)
