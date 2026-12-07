@@ -35,7 +35,7 @@ branch `cpp-port`, commit `953484a`.
 | `cmd/lucien/main.go` | 145 | `cpp/app` | phase 4 | 3.1 | flags, wiring order, `addr=` stderr contract, signals, shutdown |
 | `internal/config/config.go` | 191 | `cpp/config` | landed | 12 | typed TOML config, defaults, validation; toml++ (BCR 3.4.0.bcr.1) plays BurntSushi's role, port notes in plan phase 1 |
 | `internal/notestore/note.go` | 175 | `cpp/domain` | landed | 3.2 | note schema types and validation rules (ContentHash lands with the phase-2 store slice) |
-| `internal/notestore/store.go` | 817 | `cpp/store` | phase 2 | 3.1, 10 | JSON codec, atomic writes, CRUD, claim/complete/fail, trash, dedup |
+| `internal/notestore/store.go` | 817 | `cpp/store` | phase 2 | 3.1, 10 | JSON codec (landed: `cpp/store/codec`, byte-parity vs golden corpus), atomic writes, CRUD, claim/complete/fail, trash, dedup |
 | `internal/notestore/git.go`, `vcs_null.go` | 141 | `cpp/store` (git executor) | phase 2 | 10 | git CLI spawn, commit-message grammar |
 | `internal/index/index.go` | 516 | `cpp/index` | phase 3 | 9 | SQLite cache, FTS5, discovery and list queries, reindex |
 | `internal/worker/worker.go` | 468 | `cpp/worker` | phase 5 | 4, 6, 7.1 | chain runner, backoff, wake, boot reset |

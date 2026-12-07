@@ -1,0 +1,25 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Counterpart of internal/notestore's serialization seam: the JSON codec
+# (plan phase 2, first slice). Writer = Go's json.MarshalIndent(n, "", "  ")
+# plus the trailing newline persist appends; reader = json.Unmarshal.
+
+cc_library(
+    name = "codec",
+    srcs = ["codec.cc"],
+    hdrs = ["codec.h"],
+    deps = [
+        "//domain:domain",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_test(
+    name = "codec_test",
+    srcs = ["codec_test.cc"],
+    data = ["//testing/golden:corpus"],
+    deps = [
+        ":codec",
+        "@googletest//:gtest_main",
+    ],
+)

@@ -19,5 +19,10 @@ bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
 # loader translates into its "config: parse: ..." errors.
 bazel_dep(name = "tomlplusplus", version = "3.4.0.bcr.1")
 
+# JSON parsing for the phase-2 note codec (plan section 2). The serializer
+# is hand-written for byte parity with Go's encoding/json (escaping rules
+# nlohmann cannot emit); nlohmann plays the reader role only.
+bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
+
 # Bazel 9 removed the native cc rules; every BUILD file loads them from here.
 bazel_dep(name = "rules_cc", version = "0.2.29")

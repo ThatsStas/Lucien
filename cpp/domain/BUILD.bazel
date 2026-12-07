@@ -8,6 +8,8 @@ cc_library(
     name = "domain",
     srcs = ["note.cc"],
     hdrs = ["note.h"],
+    # The store codec (phase 2) and later layers depend on the schema types.
+    visibility = ["//visibility:public"],
 )
 
 cc_test(
