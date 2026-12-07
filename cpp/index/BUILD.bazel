@@ -1,0 +1,31 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Phase 3: the derived SQLite query state (DESIGN.md 9), counterpart of
+# internal/index. The Index seam lives in store.h, so :index depends on
+# :store (one-way). The vendored amalgamation supplies the engine.
+
+cc_library(
+    name = "index",
+    srcs = ["index.cc"],
+    hdrs = ["index.h"],
+    deps = [
+        "//domain:domain",
+        "//store:errors",
+        "//store:store",
+        "//third_party/sqlite:sqlite3",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "index_test",
+    srcs = ["index_test.cc"],
+    deps = [
+        ":index",
+        "//domain:domain",
+        "//store:content_hash",
+        "//store:store",
+        "//third_party/sqlite:sqlite3",
+        "@googletest//:gtest_main",
+    ],
+)

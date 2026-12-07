@@ -1,0 +1,88 @@
+// The derived SQLite query state (DESIGN.md 9), counterpart of
+// internal/index/index.go. A cache, not truth: everything rebuilds
+// from the note files via Reindex. The Note Store calls Upsert/Remove
+// transactionally with every file write; the API reads lists from here
+// (slice 3.2) and the worker discovers due notes here (slice 3.3).
+//
+// One connection, serialized by an internal mutex (mirrors index.go:44's
+// SetMaxOpenConns(1)); the vendored engine compiles in serialized
+// threading mode as defence in depth.
+
+#ifndef LUCIEN_INDEX_INDEX_H
+#define LUCIEN_INDEX_INDEX_H
+
+#include <chrono>
+#include <expected>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "domain/note.h"
+#include "store/errors.h"
+#include "store/store.h"
+
+namespace lucien::index {
+
+class Index final : public store::Index {
+  public:
+    // Opens (creating if needed) the index database at path. The parent
+    // directory is created PRIVATELY (index.go:35's MkdirAll 0o700:
+    // every created level pinned owner-only). Pragmas pinned at open:
+    // journal_mode=WAL, synchronous=NORMAL, busy_timeout=5000 (the Go
+    // set, index.go:45-49) plus foreign_keys=ON (plan phase-3 pin; a
+    // no-op over the FK-free DESIGN.md 9 schema). The schema applies
+    // idempotently (CREATE ... IF NOT EXISTS).
+    static std::expected<std::unique_ptr<Index>, store::StoreError> Open(
+        const std::filesystem::path& path);
+
+    // Closes the database. Idempotent; the destructor calls it.
+    // Operations after Close report the C++-side coinage "index:
+    // database closed" (Go's analogue is database/sql's "sql: database
+    // is closed").
+    void Close();
+
+    ~Index() override;
+
+    Index(const Index&) = delete;
+    Index& operator=(const Index&) = delete;
+
+    // --- store::Index seam (index.go:110-186) ---------------------------
+    // Replaces the note's index rows: the filter row, its tags and its
+    // entry texts. Idempotent, so re-running a mutation is harmless.
+    // Errors carry the engine's own message text (Go surfaces driver
+    // errors raw on the write side).
+    std::expected<void, store::StoreError> Upsert(
+        const domain::Note& n) override;
+
+    // Drops every index row for a note. Unknown ids are a no-op.
+    std::expected<void, store::StoreError> Remove(
+        const std::string& id) override;
+
+    // Reindex drops and rebuilds all tables from the given notes
+    // (index.go:190-213; DESIGN.md 9: "reindex drops and rebuilds").
+    // Returns the row count.
+    std::expected<int, store::StoreError> Reindex(
+        std::span<const domain::Note> notes);
+
+    // Diagnostics: reads a pragma on the Index's OWN connection. The
+    // per-connection pragmas Open pins (busy_timeout, foreign_keys,
+    // synchronous) are invisible to other connections; this is the
+    // only way to observe them. Names are whitelisted to letters and
+    // underscores; anything else reads back "".
+    std::string PragmaValue(std::string_view name);
+
+    const std::filesystem::path& path() const { return path_; }
+
+  private:
+    struct Impl;
+    explicit Index(std::filesystem::path path);
+
+    std::unique_ptr<Impl> impl_;
+    std::filesystem::path path_;
+};
+
+}  // namespace lucien::index
+
+#endif  // LUCIEN_INDEX_INDEX_H

@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# Vendored SQLite amalgamation 3.55.0 (PUBLIC DOMAIN; provenance and
+# checksum in PROVENANCE.md). The C translation unit compiles without the
+# workspace's -Werror surface (--cxxopt is C++-only), and the defines pin
+# the capability surface to what the Go backend's modernc engine offers:
+# FTS5 on, extension loading off, serialized threading.
+
+cc_library(
+    name = "sqlite3",
+    srcs = ["sqlite3.c"],
+    hdrs = [
+        "sqlite3.h",
+        "sqlite3ext.h",
+    ],
+    copts = [
+        "-DSQLITE_ENABLE_FTS5",
+        "-DSQLITE_THREADSAFE=1",
+        "-DSQLITE_OMIT_LOAD_EXTENSION",
+    ],
+    visibility = ["//visibility:public"],
+)
