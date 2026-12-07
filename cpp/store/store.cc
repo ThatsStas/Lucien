@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -86,11 +87,84 @@ Clock::time_point TruncateToSecond(Clock::time_point tp) {
     return {};
 }
 
+// strconv.Atoi replica for the buffer-number middles (store.go:746):
+// optional '+'/'-' sign, all decimal digits, non-empty, int64 range-checked
+// with Go's LLONG_MIN special case. Anything else is a parse error, which
+// next_buffer ignores.
+std::optional<long long> ParseGoAtoi(std::string_view s) {
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    std::size_t i = 0;
+    const bool neg = s[0] == '-';
+    if (s[0] == '+' || s[0] == '-') {
+        i = 1;
+    }
+    if (i == s.size()) {
+        return std::nullopt;  // "+" or "-" alone
+    }
+    constexpr unsigned long long kPosLimit = 9223372036854775807ULL;
+    constexpr unsigned long long kNegLimit = 9223372036854775808ULL;
+    const unsigned long long limit = neg ? kNegLimit : kPosLimit;
+    unsigned long long acc = 0;
+    for (; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c < '0' || c > '9') {
+            return std::nullopt;
+        }
+        const unsigned long long digit =
+            static_cast<unsigned long long>(c - '0');
+        if (acc > (limit - digit) / 10) {
+            return std::nullopt;  // overflow, as ParseInt reports
+        }
+        acc = acc * 10 + digit;
+    }
+    if (neg && acc == kNegLimit) {
+        return std::numeric_limits<long long>::min();
+    }
+    return neg ? -static_cast<long long>(acc)
+               : static_cast<long long>(acc);
+}
+
+// store.go:753-761: highest existing entry id plus one; empty -> 1.
+int NextEntryID(const std::vector<domain::Entry>& entries) {
+    int max_id = 0;
+    for (const auto& e : entries) {
+        if (e.id > max_id) {
+            max_id = e.id;
+        }
+    }
+    if (max_id == std::numeric_limits<int>::max()) {
+        // Go's int addition wraps to the minimum, and validate then
+        // rejects the negative id ("entry id below 1"), so the append
+        // fails with no mutation. Converge on that observable outcome
+        // deliberately instead of leaning on signed-overflow UB.
+        return std::numeric_limits<int>::min();
+    }
+    return max_id + 1;
+}
+
+// store.go:788-794: appends refuse while the note sits at transcribe with
+// pending or running status. The message is the Go %w-wrap of
+// ErrPendingTranscription with the id.
+std::optional<StoreError> NoTranscriptionInFlight(const domain::Note& n) {
+    if (std::string_view(n.processing.step) == domain::StepTranscribe &&
+        (std::string_view(n.processing.status) == domain::StatusPending ||
+         std::string_view(n.processing.status) == domain::StatusRunning)) {
+        return StoreError{StoreErrorKind::PendingTranscription,
+                          "entry_edit blocked while transcription pending: " +
+                              n.id};
+    }
+    return std::nullopt;
+}
+
 // Go's strings.TrimSpace is Unicode-aware; this port trims the ASCII
-// whitespace repertoire only. DISCLOSED, at both call sites:
+// whitespace repertoire only. DISCLOSED, at all three call sites:
 // - The Create text gate: a note text consisting solely of non-ASCII
 //   Unicode whitespace (NBSP, NEL, U+2000..U+200A, U+3000, ...) is
 //   accepted here and rejected by Go.
+// - The AppendText gate: the same direction as the Create text gate —
+//   exotic-whitespace-only appended text is accepted here, rejected by Go.
 // - NormExt: an audio extension padded with exotic Unicode whitespace
 //   (e.g. "m4a" + NBSP) normalises to "m4a" in Go and is accepted, but
 //   fails the extension set here with UnsupportedAudio — the inverse
@@ -207,6 +281,65 @@ Clock::time_point Store::now_locked() {
 
 std::filesystem::path Store::note_path(const std::string& id) const {
     return dir_ / (id + ".json");
+}
+
+long long Store::next_buffer(const std::string& id,
+                             const std::string& ext) const {
+    // store.go:733-751. Enumeration failure fails OPEN with 1 (Go :736).
+    // The risk is REAL and SILENT: a collided number overwrites the
+    // existing buffer through the rename in WriteAtomic, exactly as Go's
+    // os.Rename does (store.go:721) — POSIX rename replaces the target.
+    // O_EXCL guards only the random temp name, never the target.
+    // Fail-open trades abort-for-progress for that risk, as Go does.
+    // Numbering is per (id, ext): foreign-extension buffers are ignored.
+    const std::string prefix = id + ".";
+    const std::string suffix = "." + ext;
+    std::error_code ec;
+    fs::directory_iterator it(dir_, ec), end;
+    if (ec) {
+        return 1;
+    }
+    long long max_n = 0;
+    for (; it != end; it.increment(ec)) {
+        if (ec) {
+            // Go's ReadDir materializes all dirents and fails wholesale;
+            // mirror by discarding the partial scan and failing open.
+            return 1;
+        }
+        const std::string name = it->path().filename().string();
+        // Go's e.IsDir() is DIRENT-based (ruling 6 parity): a symlink to
+        // a directory is NOT skipped here and its middle counts.
+        std::error_code st_ec;
+        const auto st = fs::symlink_status(it->path(), st_ec);
+        if (!st_ec && fs::is_directory(st)) {
+            continue;
+        }
+        if (!name.starts_with(prefix) || !name.ends_with(suffix)) {
+            continue;
+        }
+        if (name.size() < prefix.size() + suffix.size()) {
+            continue;  // overlapping prefix/suffix: Go's mid parse fails
+        }
+        const std::string mid = name.substr(
+            prefix.size(), name.size() - prefix.size() - suffix.size());
+        if (auto n = ParseGoAtoi(mid); n && *n > max_n) {
+            max_n = *n;
+        }
+    }
+    if (ec) {
+        // The FINAL increment errored instead of landing on end; Go's
+        // ReadDir fails wholesale, so fail open here too. (Mid-loop
+        // errors are caught at the top of the body, before the entry is
+        // trusted.)
+        return 1;
+    }
+    if (max_n == std::numeric_limits<long long>::max()) {
+        // Go's int addition wraps (probe: MaxInt64+1 == MinInt64, and Go
+        // then names the buffer "<id>.-9223372036854775808.<ext>").
+        // Mirror the wrap without invoking signed-overflow UB.
+        return std::numeric_limits<long long>::min();
+    }
+    return max_n + 1;
 }
 
 std::expected<void, StoreError> Store::Init() {
@@ -341,6 +474,117 @@ std::expected<domain::Note, StoreError> Store::Create(
             fs::remove(dir_ / (n.id + ".1." + ext), ignored);
             fs::remove(note_path(n.id), ignored);
         }
+        return std::unexpected(p.error());
+    }
+    return n;
+}
+
+std::expected<domain::Note, StoreError> Store::AppendText(
+    const std::string& id, std::string_view text) {
+    std::lock_guard lock(mu_);
+
+    // The blank-text gate runs BEFORE the lookup (store.go:222-225). The
+    // ASCII-trim divergence applies here too (disclosure 3, third call
+    // site): exotic-whitespace-only text is accepted here, rejected by Go.
+    if (TrimAsciiSpace(text).empty()) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Validation, "append requires non-empty text"});
+    }
+    auto loaded = read_locked(id);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    domain::Note n = std::move(*loaded);
+    if (auto blocked = NoTranscriptionInFlight(n); blocked) {
+        return std::unexpected(*blocked);
+    }
+
+    // Assembly, store.go:232-236: append the entry, reset the chain to
+    // embed/pending unconditionally, rehash over ALL entries, bump only
+    // modified.
+    const auto now = now_locked();
+    domain::Entry e;
+    e.id = NextEntryID(n.entries);
+    e.ts = now;
+    e.kind = "text";
+    e.text = std::string(text);
+    n.entries.push_back(std::move(e));
+    n.processing.step = std::string(domain::StepEmbed);
+    n.processing.status = std::string(domain::StatusPending);
+    n.dedup.content_hash = ContentHash(n.entries);
+    n.modified = now;
+
+    // Defensive dead branch: Read gated on validate, and these mutations
+    // only write globally valid values, so validate cannot fail here via
+    // the public API. Go carries the same dead defense (store.go:237-239).
+    if (auto v = domain::Validate(n); !v) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Validation, v.error()});
+    }
+    if (auto p =
+            persist(n, {n.id + ".json"}, "append " + n.id, true, true);
+        !p) {
+        return std::unexpected(p.error());
+    }
+    return n;
+}
+
+std::expected<domain::Note, StoreError> Store::AppendAudio(
+    const std::string& id, std::span<const std::byte> audio,
+    std::string_view ext) {
+    std::lock_guard lock(mu_);
+
+    // The extension is normalized and gated BEFORE the lookup
+    // (store.go:249-252): an unknown id with a bad extension yields
+    // UnsupportedAudio, not NotFound.
+    auto normalized = NormExt(ext);
+    if (!normalized) {
+        return std::unexpected(normalized.error());
+    }
+    const std::string norm = std::move(*normalized);
+
+    auto loaded = read_locked(id);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    domain::Note n = std::move(*loaded);
+    if (auto blocked = NoTranscriptionInFlight(n); blocked) {
+        return std::unexpected(*blocked);
+    }
+
+    // Buffer <id>.<n>.<ext> written atomically BEFORE the JSON
+    // (store.go:260-263).
+    const long long buf_num = next_buffer(n.id, norm);
+    const std::string buf_name =
+        n.id + "." + std::to_string(buf_num) + "." + norm;
+    if (auto w = WriteAtomic(dir_ / buf_name, audio); !w) {
+        return std::unexpected(w.error());
+    }
+
+    // Chain re-entry at transcribe (DESIGN.md 5.3, store.go:264-265).
+    // validate() checks the GLOBAL step set, not the per-kind chain, so
+    // this is valid even for text notes (note.go:168-173; the chains map
+    // is advisory, note.go:83-85).
+    n.processing.step = std::string(domain::StepTranscribe);
+    n.processing.status = std::string(domain::StatusPending);
+    n.modified = now_locked();
+
+    // Defensive dead branch, as in AppendText (store.go:266-269).
+    if (auto v = domain::Validate(n); !v) {
+        std::error_code ignored;
+        fs::remove(dir_ / buf_name, ignored);
+        return std::unexpected(
+            StoreError{StoreErrorKind::Validation, v.error()});
+    }
+    if (auto p = persist(n, {n.id + ".json", buf_name}, "append " + n.id,
+                         true, true);
+        !p) {
+        // THE QUIRK (store.go:270-273): the rollback removes the BUFFER
+        // ONLY. The JSON was already written by persist and stays
+        // modified on disk, unlike Create's dual rollback
+        // (store.go:178-181). Pinned by the FaultIndex test.
+        std::error_code ignored;
+        fs::remove(dir_ / buf_name, ignored);
         return std::unexpected(p.error());
     }
     return n;

@@ -9,8 +9,9 @@
 //
 // Slice 2.2 scope: Init, Create, Read, All, the persist side-effect order
 // (DESIGN.md 2), the Vcs/Index seams with recording doubles, and the
-// clock/wake hooks. Later phase-2 slices land append/edit/delete/claim/
-// trash/git. LOGGING IS DEFERRED with the git executor: with NullVcs the
+// clock/wake hooks; slice 2.3 added the append family (AppendText /
+// AppendAudio). Later phase-2 slices land edit/delete/claim/trash/git.
+// LOGGING IS DEFERRED with the git executor: with NullVcs the
 // Go "note committed" log line would claim a commit that never ran, so
 // the line lands when commits become real.
 //
@@ -28,7 +29,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "domain/note.h"
@@ -143,6 +146,18 @@ class Store {
     // "add note <id>" (store.go:117).
     std::expected<domain::Note, StoreError> Create(const CreateRequest& req);
 
+    // Appends a text entry and re-enters the chain at embed (store.go:221).
+    // Blank text is rejected before the note is even looked up.
+    std::expected<domain::Note, StoreError> AppendText(
+        const std::string& id, std::string_view text);
+
+    // Stores an extra buffer <id>.<n>.<ext> and re-enters the chain at
+    // transcribe (DESIGN.md 5.3, store.go:248). The extension is
+    // normalized and gated BEFORE the note is looked up.
+    std::expected<domain::Note, StoreError> AppendAudio(
+        const std::string& id, std::span<const std::byte> audio,
+        std::string_view ext);
+
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and
     // must not reach the path join (store.go:193).
@@ -165,6 +180,10 @@ class Store {
     // Now()'s body, for callers already holding mu_ (Create).
     Clock::time_point now_locked();
     std::filesystem::path note_path(const std::string& id) const;
+    // Highest existing buffer number for (id, ext) plus one
+    // (store.go:733-751); enumeration failure fails open with 1.
+    long long next_buffer(const std::string& id,
+                          const std::string& ext) const;
 
     std::filesystem::path dir_;
     Vcs& vcs_;

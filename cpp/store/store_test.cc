@@ -1,9 +1,11 @@
-// Store tests: the vertical slice of internal/notestore.Store this port
-// lands in phase 2 slice 2.2 (store.go ground truth): Init, Create, Read,
-// All, the persist side-effect order, the recording doubles, and the
-// mutex hardening under concurrent Creates. Ids are NOT deterministic
-// (the store draws real entropy like Go's crand.Reader); the tests pin
-// structure, ordering and byte contracts instead, the way the Go suite does.
+// Store tests: the vertical slices of internal/notestore.Store this port
+// lands in phase 2 (store.go ground truth): slice 2.2 brought Init, Create,
+// Read, All, the persist side-effect order, the recording doubles, and the
+// mutex hardening under concurrent Creates; slice 2.3 adds the append
+// family (AppendText/AppendAudio, buffer numbering, the transcription
+// gate). Ids are NOT deterministic (the store draws real entropy like Go's
+// crand.Reader); the tests pin structure, ordering and byte contracts
+// instead, the way the Go suite does.
 
 #include "store.h"
 
@@ -555,6 +557,381 @@ TEST_F(StoreTest, RemindAtTruncatesToWholeSeconds) {
     const std::string file = ReadFile(dir_ / (created->id + ".json"));
     EXPECT_NE(file.find("\"remind_at\": \"2026-12-06T15:30:45Z\""),
               std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Slice 2.3: the append family (store.go:221-275, 733-751, 753-761,
+// 788-794). Frozen clock throughout, so "modified == FakeNow()" pins the
+// stamp rather than measuring elapsed time.
+// ---------------------------------------------------------------------------
+
+TEST_F(StoreTest, AppendTextAddsEntryResetProcessingToEmbedPendingAndPinsCommitContract) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    const auto appended = store_->AppendText(id, "second");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    const Note& n = *appended;
+
+    // Entry appended with the next id, frozen ts, kind text (store.go:233).
+    ASSERT_EQ(n.entries.size(), 2u);
+    EXPECT_EQ(n.entries[1].id, 2);
+    EXPECT_EQ(n.entries[1].ts, FakeNow());
+    EXPECT_EQ(n.entries[1].kind, "text");
+    EXPECT_EQ(n.entries[1].text, "second");
+
+    // Chain re-entry at embed/pending, unconditional reset (store.go:234).
+    EXPECT_EQ(n.processing.step, std::string(domain::StepEmbed));
+    EXPECT_EQ(n.processing.status, std::string(domain::StatusPending));
+
+    // Hash recomputed over ALL entries (store.go:235); modified bumps while
+    // created/state_changed_at stay (store.go:236).
+    EXPECT_EQ(n.dedup.content_hash, ContentHash(n.entries));
+    EXPECT_EQ(n.modified, FakeNow());
+    EXPECT_EQ(n.created, seed->created);
+    EXPECT_EQ(n.state_changed_at, seed->state_changed_at);
+
+    // Persist contract: one commit "append <id>" over the JSON only.
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "append " + id);
+    ASSERT_EQ(commits[1].paths.size(), 1u);
+    EXPECT_EQ(commits[1].paths[0], id + ".json");
+    const auto& upserts = idx_.Upserts();
+    ASSERT_EQ(upserts.size(), 2u);
+    EXPECT_EQ(SerializeNote(upserts[1]), SerializeNote(n));
+    EXPECT_EQ(wakes, 1);
+
+    // And the file on disk is the appended note.
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), SerializeNote(n));
+}
+
+TEST_F(StoreTest, AppendTextGateOrderBlankTextBeatsMissingNote) {
+    ASSERT_TRUE(store_->Init().has_value());
+    // The blank-text gate runs BEFORE the lookup (store.go:222-225): an
+    // unknown id still yields the text error, not NotFound.
+    const auto blank = store_->AppendText(kUlidA, "   ");
+    ASSERT_FALSE(blank.has_value());
+    EXPECT_EQ(blank.error().kind, StoreErrorKind::Validation);
+    EXPECT_EQ(blank.error().message, "append requires non-empty text");
+
+    // Disclosure 3's direction on the third trim call site: exotic
+    // Unicode whitespace only is ACCEPTED here, rejected by Go.
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const auto nbsp = store_->AppendText(seed->id, "\xc2\xa0\xc2\xa0");
+    ASSERT_TRUE(nbsp.has_value())
+        << (nbsp ? "" : nbsp.error().message);
+    EXPECT_EQ(nbsp->entries.size(), 2u);
+}
+
+TEST_F(StoreTest, AppendTextBlockedWhileTranscriptionPending) {
+    ASSERT_TRUE(store_->Init().has_value());
+    // An audio note boots at transcribe/pending (store.go FirstStep).
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("voice memo");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Both appends refuse while transcription is in flight
+    // (store.go:229, 257 -> 788-794).
+    const auto t = store_->AppendText(id, "nope");
+    ASSERT_FALSE(t.has_value());
+    EXPECT_EQ(t.error().kind, StoreErrorKind::PendingTranscription);
+    EXPECT_EQ(t.error().message,
+              "entry_edit blocked while transcription pending: " + id);
+    const auto a = store_->AppendAudio(id, Bytes("nope"), "m4a");
+    ASSERT_FALSE(a.has_value());
+    EXPECT_EQ(a.error().kind, StoreErrorKind::PendingTranscription);
+    EXPECT_EQ(a.error().message,
+              "entry_edit blocked while transcription pending: " + id);
+
+    // Flip the file to embed/pending by hand; appends unblock.
+    auto on_disk = DeserializeNote(ReadFile(dir_ / (id + ".json")));
+    ASSERT_TRUE(on_disk.has_value()) << on_disk.error();
+    on_disk->processing.step = std::string(domain::StepEmbed);
+    on_disk->processing.status = std::string(domain::StatusPending);
+    WriteFile(dir_ / (id + ".json"), SerializeNote(*on_disk));
+
+    const auto after = store_->AppendText(id, "now it works");
+    ASSERT_TRUE(after.has_value())
+        << (after ? "" : after.error().message);
+    // The audio note had no entries; the first append takes id 1.
+    ASSERT_EQ(after->entries.size(), 1u);
+    EXPECT_EQ(after->entries[0].id, 1);
+}
+
+TEST_F(StoreTest, AppendTextOnUnknownIdSurfacesReadErrors) {
+    ASSERT_TRUE(store_->Init().has_value());
+    // A well-formed but missing ULID: Read's NotFound passes through.
+    const auto missing = store_->AppendText(kUlidA, "ghost");
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(missing.error().message, "note not found: " + std::string(kUlidA));
+    // A traversal attempt: Read's strict-ULID gate rejects it as
+    // NotFound-with-the-standard-message, the same indistinguishable
+    // posture Read pins (ReadRejectsTraversalIds, ruling 8).
+    const auto evil = store_->AppendText("../evil", "x");
+    ASSERT_FALSE(evil.has_value());
+    EXPECT_EQ(evil.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(evil.error().message, "note not found: ../evil");
+}
+
+TEST_F(StoreTest, AppendAudioWritesNextNumberedBufferReEntersTranscribe) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto appended =
+        store_->AppendAudio(id, Bytes("voice memo"), "m4a");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    const Note& n = *appended;
+
+    // Buffer <id>.1.m4a with the exact bytes (store.go:260-263).
+    const auto buf = dir_ / (id + ".1.m4a");
+    ASSERT_TRUE(fs::exists(buf));
+    EXPECT_EQ(ReadFile(buf), "voice memo");
+
+    // Chain re-entry at transcribe/pending EVEN THOUGH the text chain is
+    // {tag, embed}: validate() checks the GLOBAL step set, not the chain
+    // (note.go:168-173); the chains map is advisory (note.go:83-85).
+    EXPECT_EQ(n.processing.step, std::string(domain::StepTranscribe));
+    EXPECT_EQ(n.processing.status, std::string(domain::StatusPending));
+    EXPECT_EQ(n.modified, FakeNow());
+    EXPECT_EQ(n.created, seed->created);
+
+    // Persist carries both paths, one "append <id>" commit.
+    const auto& commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "append " + id);
+    ASSERT_EQ(commits[1].paths.size(), 2u);
+    EXPECT_EQ(commits[1].paths[0], id + ".json");
+    EXPECT_EQ(commits[1].paths[1], id + ".1.m4a");
+}
+
+TEST_F(StoreTest, AppendAudioNumbersAfterExistingBuffers) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Hand-place buffers and decoys (store.go:738-749): two real m4a
+    // buffers, a foreign-extension buffer, a junk-middle name, the JSON
+    // itself, and a DIRECTORY wearing the buffer shape (dirent skip).
+    WriteFile(dir_ / (id + ".1.m4a"), "one");
+    WriteFile(dir_ / (id + ".3.m4a"), "three");
+    WriteFile(dir_ / (id + ".2.mp3"), "two");
+    WriteFile(dir_ / (id + ".junk.m4a"), "junk");
+    EXPECT_TRUE(fs::create_directory(dir_ / (id + ".5.m4a")));
+
+    const auto appended =
+        store_->AppendAudio(id, Bytes("four"), "m4a");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".4.m4a")));
+    EXPECT_EQ(ReadFile(dir_ / (id + ".4.m4a")), "four");
+}
+
+TEST_F(StoreTest, NextBufferMirrorsGoAtoiAndDirentSemantics) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // strconv.Atoi corners (store.go:746): "+2" parses as 2 and counts,
+    // "-1" parses but loses to max=0, "007" counts as 7. A SYMLINK named
+    // like a buffer counts too: Go's DirEntry.IsDir is dirent-based, so a
+    // symlink-to-dir is NOT skipped by the dir rule (ruling 6 parity).
+    WriteFile(dir_ / (id + ".+2.m4a"), "plus");
+    WriteFile(dir_ / (id + ".-1.m4a"), "minus");
+    WriteFile(dir_ / (id + ".007.m4a"), "seven");
+    const auto target = dir_ / "symlink-target-do-not-count-as-content";
+    EXPECT_TRUE(fs::create_directory(target));
+    std::error_code slec;
+    fs::create_symlink(target, dir_ / (id + ".20.m4a"), slec);
+    EXPECT_FALSE(slec) << slec.message();
+
+    const auto appended =
+        store_->AppendAudio(id, Bytes("twenty-one"), "m4a");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".21.m4a")));
+}
+
+TEST_F(StoreTest, AppendAudioNormalizesExtensionBeforeTouchingAnything) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Pad-and-upper extension normalizes (store.go:249 -> 763-769).
+    const auto ok = store_->AppendAudio(id, Bytes("wav bytes"), " WAV ");
+    ASSERT_TRUE(ok.has_value()) << (ok ? "" : ok.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".1.wav")));
+
+    // Unsupported extension: the %q-quoted rejection, note untouched.
+    const auto bad = store_->AppendAudio(id, Bytes("x"), "xyz");
+    ASSERT_FALSE(bad.has_value());
+    EXPECT_EQ(bad.error().kind, StoreErrorKind::UnsupportedAudio);
+    EXPECT_EQ(bad.error().message, "unsupported audio format: \"xyz\"");
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".1.xyz")));
+
+    // Gate order: the extension is normalized BEFORE the lookup, so an
+    // unknown id with a bad extension yields UnsupportedAudio, not
+    // NotFound (store.go:249-252 runs first).
+    const auto ghost = store_->AppendAudio(kUlidB, Bytes("x"), "xyz");
+    ASSERT_FALSE(ghost.has_value());
+    EXPECT_EQ(ghost.error().kind, StoreErrorKind::UnsupportedAudio);
+}
+
+TEST_F(StoreTest, AppendAudioPersistFailureRemovesBufferButLeavesJsonModified) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    FaultIndex faulty;
+    Store failing(dir_, vcs_, faulty);
+    failing.SetClock(FakeInstant);
+
+    const auto appended =
+        failing.AppendAudio(id, Bytes(" doomed "), "m4a");
+    ASSERT_FALSE(appended.has_value());
+    // The wrap mirrors store.go:674's "index upsert: %w", kind preserved.
+    EXPECT_EQ(appended.error().message, "index upsert: simulated");
+
+    // THE QUIRK (store.go:270-273): the rollback removes the BUFFER ONLY.
+    // The JSON was already written by persist and stays MODIFIED on disk,
+    // unlike Create's dual rollback (store.go:178-181).
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
+    const std::string on_disk = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(on_disk.find("\"step\": \"transcribe\""), std::string::npos)
+        << "the appended JSON must remain on disk";
+    // The commit never ran: persist failed before the vcs step.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);  // only the seed's "add note"
+}
+
+TEST_F(StoreTest, AppendUpdatesHashOverAllEntriesAndKeepsCreatedStamp) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto a1 = store_->AppendText(id, "second");
+    ASSERT_TRUE(a1.has_value()) << (a1 ? "" : a1.error().message);
+    const auto a2 = store_->AppendText(id, "third");
+    ASSERT_TRUE(a2.has_value()) << (a2 ? "" : a2.error().message);
+    EXPECT_EQ(a2->entries.size(), 3u);
+    EXPECT_EQ(a2->entries[2].id, 3);
+
+    const auto a3 = store_->AppendAudio(id, Bytes("memo"), "m4a");
+    ASSERT_TRUE(a3.has_value()) << (a3 ? "" : a3.error().message);
+    const Note& n = *a3;
+    // Audio append adds no entry; the buffer is the new artifact.
+    EXPECT_EQ(n.entries.size(), 3u);
+    EXPECT_EQ(n.entries[2].id, 3);
+    // Hash tracks the full entry list after every mutation.
+    EXPECT_EQ(n.dedup.content_hash, ContentHash(n.entries));
+    // created is immutable across the whole family.
+    EXPECT_EQ(n.created, seed->created);
+    EXPECT_EQ(n.processing.step, std::string(domain::StepTranscribe));
+}
+
+TEST_F(StoreTest, NextBufferIgnoresUnrepresentableMiddles) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Two middles strconv.Atoi rejects or demotes (store.go:746): the
+    // LLONG_MIN spelling parses to a NEGATIVE that loses to max=0, and an
+    // oversized magnitude is a parse error. Both are ignored, so the
+    // numbering stays at 1.
+    WriteFile(dir_ / (id + ".-9223372036854775808.m4a"), "min");
+    WriteFile(dir_ / (id + ".99999999999999999999.m4a"), "big");
+
+    const auto appended =
+        store_->AppendAudio(id, Bytes("one"), "m4a");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".1.m4a")));
+}
+
+TEST_F(StoreTest, NextBufferWrapsPastMaxInt64LikeGo) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // A middle of LLONG_MAX: Go's max+1 wraps to MinInt64 (probe-verified)
+    // and names the buffer "<id>.-9223372036854775808.<ext>". The C++
+    // mirror wraps deliberately (no signed-overflow UB) to the same name.
+    WriteFile(dir_ / (id + ".9223372036854775807.m4a"), "max");
+
+    const auto appended =
+        store_->AppendAudio(id, Bytes("wrapped"), "m4a");
+    ASSERT_TRUE(appended.has_value())
+        << (appended ? "" : appended.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".-9223372036854775808.m4a")));
+}
+
+TEST_F(StoreTest, AppendTextBlockedWhileTranscriptionRunning) {
+    ASSERT_TRUE(store_->Init().has_value());
+    // The gate covers BOTH pending and running statuses
+    // (store.go:790-791); pin the running branch.
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("voice memo");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    auto on_disk = DeserializeNote(ReadFile(dir_ / (id + ".json")));
+    ASSERT_TRUE(on_disk.has_value()) << on_disk.error();
+    on_disk->processing.step = std::string(domain::StepTranscribe);
+    on_disk->processing.status = std::string(domain::StatusRunning);
+    WriteFile(dir_ / (id + ".json"), SerializeNote(*on_disk));
+
+    const auto blocked = store_->AppendText(id, "nope");
+    ASSERT_FALSE(blocked.has_value());
+    EXPECT_EQ(blocked.error().kind, StoreErrorKind::PendingTranscription);
+    EXPECT_EQ(blocked.error().message,
+              "entry_edit blocked while transcription pending: " + id);
+}
+
+TEST_F(StoreTest, AppendTextPersistFailureLeavesJsonModifiedWithoutRollback) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    FaultIndex faulty;
+    Store failing(dir_, vcs_, faulty);
+    failing.SetClock(FakeInstant);
+
+    const auto appended = failing.AppendText(id, "second");
+    ASSERT_FALSE(appended.has_value());
+    EXPECT_EQ(appended.error().message, "index upsert: simulated");
+
+    // AppendText has NO rollback (store.go:240-242): the JSON was already
+    // written by persist and stays modified on disk. Contrast AppendAudio's
+    // buffer-only rollback and Create's dual rollback.
+    const std::string on_disk = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(on_disk.find("\"text\": \"second\""), std::string::npos)
+        << "the appended JSON must remain on disk";
+    // Only the seed's commit ran: persist failed before the vcs step.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
 }
 
 }  // namespace
