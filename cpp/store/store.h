@@ -10,10 +10,11 @@
 // Slice 2.2 scope: Init, Create, Read, All, the persist side-effect order
 // (DESIGN.md 2), the Vcs/Index seams with recording doubles, and the
 // clock/wake hooks; slice 2.3 added the append family (AppendText /
-// AppendAudio); slice 2.4 added Edit/Patch. Later phase-2 slices land
-// delete/claim/trash/git. LOGGING IS DEFERRED with the git executor: with
-// NullVcs the Go "note committed" log line would claim a commit that
-// never ran, so the line lands when commits become real.
+// AppendAudio); slice 2.4 added Edit/Patch; slice 2.5 added Delete (the
+// trash move; retention GC is phase 4). Later phase-2 slices land
+// claim/complete/fail and the git executor. LOGGING IS DEFERRED with the
+// git executor: with NullVcs the Go "note committed" log line would claim
+// a commit that never ran, so the line lands when commits become real.
 //
 // Carried disclosures: the Read gate uses the STRICT ulid::Parse (recorded
 // in ulid.h and the plan); IO error text is the flattened errno reason
@@ -187,6 +188,14 @@ class Store {
     std::expected<domain::Note, StoreError> Edit(
         const std::string& id, const Patch& p,
         Clock::time_point base_modified);
+
+    // Moves the note JSON and every buffer file to .trash/ and commits
+    // both sides of the move so git history retains the content
+    // (DESIGN.md 5.10, 10; store.go:389-422). Gates on readability only:
+    // any state may be deleted. NO rollback: a failed rename leaves the
+    // already-moved files in trash and skips the index/commit steps
+    // (Go carries the same partial-move exposure). Trash GC is phase 4.
+    std::expected<void, StoreError> Delete(const std::string& id);
 
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and

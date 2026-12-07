@@ -747,6 +747,113 @@ std::expected<domain::Note, StoreError> Store::Edit(
     return n;
 }
 
+std::expected<void, StoreError> Store::Delete(const std::string& id) {
+    std::lock_guard lock(mu_);
+    // store.go:389-422. Readability is the ONLY gate: any state may be
+    // deleted. The note is read through the same locked funnel as Read
+    // (strict ULID gate included, ruling 8).
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+
+    const auto trash = dir_ / ".trash";
+    // Go's MkdirAll(trash, 0o700) (store.go:395): CreatePrivateChain
+    // mirrors the create-if-missing chain semantics (existing levels
+    // keep their modes; Init already pinned .trash to 0700 on boot).
+    if (auto r = CreatePrivateChain(trash); !r) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, r.error()});
+    }
+    // HANDED-MADE CORNERS, DISCLOSED: Go's MkdirAll ALSO fails when
+    // .trash exists as a non-directory (ENOTDIR), before any side
+    // effect. CreatePrivateChain treats any existing path as satisfied,
+    // so detect the same condition here and fail early; the message is
+    // the flattened errno reason (disclosure 4's category) where Go
+    // nests *fs.PathError. A DANGLING SYMLINK .trash separates the
+    // trees in TEXT and TIMING only: Go's Mkdir fails immediately with
+    // EEXIST (the symlink occupies the name), while fs::exists follows
+    // the dead link, sees nothing, and the first rename fails with the
+    // ENOENT reason. Outcomes converge (both refuse before any file
+    // moves; index and commit untouched), the precondition violates
+    // the store's write invariant, so it is disclosed rather than
+    // chased.
+    {
+        std::error_code tec;
+        const bool present = fs::exists(trash, tec);
+        if (tec) {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, tec.message()});
+        }
+        if (present && !fs::is_directory(trash)) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Io,
+                std::generic_category().message(ENOTDIR)});
+        }
+    }
+
+    // The name list: the JSON first (the seeded name), then every
+    // non-directory entry carrying the "<id>." prefix, EXCLUDING the
+    // JSON itself (store.go:398-407). ReadDir returns entries SORTED
+    // by filename; the C++ iterator is unordered, so the enumerated
+    // subset is sorted while the seed stays first.
+    std::vector<std::string> names{n->id + ".json"};
+    std::vector<std::string> enumerated;
+    std::error_code ec;
+    fs::directory_iterator it(dir_, ec), end;
+    if (ec) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+    }
+    for (; it != end; it.increment(ec)) {
+        if (ec) {
+            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+        }
+        const auto name = it->path().filename().string();
+        // The dir test uses the ENTRY's own type (symlink_status), not
+        // the target's: Go's DirEntry.IsDir reflects the dirent, so a
+        // symlink-to-directory is MOVED here, exactly like the Go tree
+        // (same semantics as All()'s enumeration, ruling 6).
+        std::error_code pec;
+        const auto st = fs::symlink_status(it->path(), pec);
+        if (!pec && fs::is_directory(st)) continue;
+        if (name.starts_with(n->id + ".") && name != n->id + ".json") {
+            enumerated.push_back(name);
+        }
+    }
+    std::sort(enumerated.begin(), enumerated.end());
+    names.insert(names.end(), enumerated.begin(), enumerated.end());
+
+    // Move each file to .trash, staging the alternating source/trash
+    // pairs in move order (store.go:408-414). NO ROLLBACK: a failed
+    // rename leaves the already-moved files in trash and skips the
+    // index/commit steps; Go carries the same partial-move exposure.
+    // The wrap mirrors "trash %s: %w" with the flattened errno reason
+    // inside (disclosure 4's category).
+    std::vector<std::string> staged;
+    for (const auto& name : names) {
+        std::error_code rec;
+        fs::rename(dir_ / name, trash / name, rec);
+        if (rec) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Io,
+                "trash " + name + ": " + rec.message()});
+        }
+        staged.push_back(name);
+        staged.push_back(".trash/" + name);
+    }
+
+    // Index removal BEFORE the commit (store.go:415-417), the "index
+    // remove: %w" wrap preserved; the commit error propagates VERBATIM
+    // (store.go:418-420). No wake: deletion arms no pending note.
+    if (auto r = idx_.Remove(n->id); !r) {
+        return std::unexpected(
+            StoreError{r.error().kind, "index remove: " + r.error().message});
+    }
+    if (auto c = vcs_.CommitPaths(staged, "delete " + n->id); !c) {
+        return std::unexpected(c.error());
+    }
+    return {};
+}
+
 std::expected<domain::Note, StoreError> Store::read_locked(
     const std::string& id) {
     // store.go:193-215. The ULID gate is STRICT in C++ (disclosed in

@@ -3,9 +3,10 @@
 // Read, All, the persist side-effect order, the recording doubles, and the
 // mutex hardening under concurrent Creates; slice 2.3 adds the append
 // family (AppendText/AppendAudio, buffer numbering, the transcription
-// gate). Ids are NOT deterministic (the store draws real entropy like Go's
-// crand.Reader); the tests pin structure, ordering and byte contracts
-// instead, the way the Go suite does.
+// gate); slice 2.4 Edit/Patch; slice 2.5 Delete (the trash move). Ids are
+// NOT deterministic (the store draws real entropy like Go's crand.Reader);
+// the tests pin structure, ordering and byte contracts instead, the way
+// the Go suite does.
 
 #include "store.h"
 
@@ -1488,6 +1489,339 @@ TEST_F(StoreTest, EditOnUnknownIdSurfacesReadErrors) {
     ASSERT_FALSE(evil.has_value());
     EXPECT_EQ(evil.error().kind, StoreErrorKind::NotFound);
     EXPECT_EQ(evil.error().message, "note not found: ../evil");
+}
+
+// --- Delete (slice 2.5, store.go:389-422) ------------------------------------
+
+// A double whose CommitPaths always fails: pins the Delete commit-failure
+// propagation, the only Vcs failure surface Delete exercises. Records the
+// attempted commit so the test can assert what WAS asked for.
+class FaultVcs final : public Vcs {
+  public:
+    std::expected<void, StoreError> Init() override { return {}; }
+    std::expected<void, StoreError> CommitPaths(
+        const std::vector<std::string>& paths,
+        const std::string& message) override {
+        ++commits_;
+        last_paths_ = paths;
+        last_message_ = message;
+        return std::unexpected(StoreError{StoreErrorKind::Io, "boom"});
+    }
+    int Calls() const { return commits_; }
+    const std::vector<std::string>& LastPaths() const { return last_paths_; }
+    const std::string& LastMessage() const { return last_message_; }
+
+  private:
+    int commits_ = 0;
+    std::vector<std::string> last_paths_;
+    std::string last_message_;
+};
+
+TEST_F(StoreTest, DeleteMovesJsonAndBuffersToTrashAndCommitsAlternatingPairs) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto created = store_->Create(req);
+    ASSERT_TRUE(created.has_value())
+        << (created ? "" : created.error().message);
+    const std::string id = created->id;
+
+    // Delete must not sample the clock at all (Go's Delete never calls
+    // s.Now()): a counting clock installed after Create must see zero
+    // reads. Wake must not fire either (store.go:389-422 has no wake).
+    int clock_calls = 0;
+    store_->SetClock([&clock_calls] {
+        ++clock_calls;
+        return FakeNow();
+    });
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_EQ(clock_calls, 0) << "Delete must not sample the clock";
+    EXPECT_EQ(wakes, 0) << "Delete must not fire the wake hook";
+
+    // Both files moved to .trash, gone from the notes directory.
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".json")));
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".1.m4a")));
+
+    // Index removal recorded, one commit with the alternating
+    // source/trash path pairs in move order (store.go:408-419): the
+    // JSON pair FIRST (the seeded name), then the enumerated buffers.
+    EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);  // the add-note commit plus the delete
+    EXPECT_EQ(commits[1].message, "delete " + id);
+    EXPECT_EQ(commits[1].paths,
+              (std::vector<std::string>{
+                  id + ".json", ".trash/" + id + ".json",
+                  id + ".1.m4a", ".trash/" + id + ".1.m4a"}));
+}
+
+TEST_F(StoreTest, DeleteTextNoteCommitsJsonPairOnly) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("hello"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".json")));
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "delete " + id);
+    EXPECT_EQ(commits[1].paths,
+              (std::vector<std::string>{
+                  id + ".json", ".trash/" + id + ".json"}));
+    EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
+}
+
+TEST_F(StoreTest, DeleteLeavesOtherNotesAndUnprefixedEntriesAlone) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto a = store_->Create(TextReq("alpha"));
+    const auto b = store_->Create(TextReq("beta"));
+    ASSERT_TRUE(a.has_value()) << (a ? "" : a.error().message);
+    ASSERT_TRUE(b.has_value()) << (b ? "" : b.error().message);
+
+    // A DIRECTORY carrying the prefix (Go's !e.IsDir() skip, store.go:404)
+    // and an unrelated file must both survive.
+    fs::create_directory(dir_ / (a->id + ".junk"));
+    WriteFile(dir_ / "zzz-other.json", "{}");
+
+    const auto r = store_->Delete(a->id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+
+    EXPECT_TRUE(fs::exists(dir_ / (b->id + ".json")));
+    EXPECT_TRUE(fs::exists(dir_ / (a->id + ".junk")))
+        << "prefix-matching DIRECTORIES must be skipped";
+    EXPECT_TRUE(fs::exists(dir_ / "zzz-other.json"));
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (a->id + ".json")));
+    EXPECT_EQ(idx_.Removals(), std::vector<std::string>({a->id}));
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 3u);  // two adds plus the delete
+    EXPECT_EQ(commits[2].message, "delete " + a->id);
+    EXPECT_EQ(commits[2].paths.size(), 2u);
+}
+
+TEST_F(StoreTest, DeleteEnumeratesInSortedOrderKeepingJsonSeedFirst) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Hand-place two buffers whose LEXICOGRAPHIC order differs from
+    // numeric order: Go's ReadDir sorts by name, so "10" precedes "2".
+    // The seeded "<id>.json" stays FIRST regardless of sort position
+    // (store.go:398 seeds, :403-407 appends in ReadDir order). Plant
+    // ".2" FIRST so the pin discriminates on insertion-order
+    // filesystems (tmpfs): natural iteration would otherwise already
+    // equal the sorted order and the test would pass without the sort.
+    WriteFile(dir_ / (id + ".2.m4a"), "two");
+    WriteFile(dir_ / (id + ".10.m4a"), "ten");
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].paths,
+              (std::vector<std::string>{
+                  id + ".json", ".trash/" + id + ".json",
+                  id + ".10.m4a", ".trash/" + id + ".10.m4a",
+                  id + ".2.m4a", ".trash/" + id + ".2.m4a"}));
+}
+
+TEST_F(StoreTest, DeleteUnknownOrMalformedIdsSurfaceReadErrors) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto missing = store_->Delete(kUlidA);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(missing.error().message,
+              "note not found: " + std::string(kUlidA));
+    // The strict ULID gate rejects traversal attempts before any
+    // filesystem contact (ruling 8, inherited through read_locked):
+    // the trash directory stays empty, nothing was moved.
+    const auto evil = store_->Delete("../evil");
+    ASSERT_FALSE(evil.has_value());
+    EXPECT_EQ(evil.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(evil.error().message, "note not found: ../evil");
+    std::error_code ec;
+    int trash_entries = 0;
+    for (fs::directory_iterator tit(dir_ / ".trash", ec), tend; tit != tend;
+         tit.increment(ec)) {
+        ++trash_entries;
+    }
+    EXPECT_FALSE(ec);
+    EXPECT_EQ(trash_entries, 0);
+}
+
+TEST_F(StoreTest, DeleteFailsEarlyWhenTrashIsAHandMadeFile) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Hand-make .trash a REGULAR FILE. Go's MkdirAll fails immediately
+    // with ENOTDIR (store.go:395); this port detects the same condition
+    // before enumeration and any side effect (flattened errno reason,
+    // disclosure 4's category).
+    std::error_code ec;
+    fs::remove(dir_ / ".trash", ec);
+    ASSERT_FALSE(ec);
+    WriteFile(dir_ / ".trash", "not a directory");
+
+    const auto r = store_->Delete(id);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
+    EXPECT_EQ(r.error().message, "Not a directory");
+    // Early failure: nothing moved, nothing removed, nothing committed.
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".json")));
+    EXPECT_TRUE(idx_.Removals().empty());
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, DeleteIndexRemoveFailurePropagatesWrappedNoRollback) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // FaultIndex fails BOTH Upsert and Remove, so the note must be
+    // created by the healthy store first; the faulty store only Deletes.
+    FaultIndex faulty;
+    Store failing(dir_, vcs_, faulty);
+    failing.SetClock(FakeInstant);
+
+    const auto r = failing.Delete(id);
+    ASSERT_FALSE(r.has_value());
+    // The wrap mirrors store.go:416's "index remove: %w".
+    EXPECT_EQ(r.error().message, "index remove: simulated");
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
+
+    // NO rollback (store.go:408-417 has none): the JSON was already
+    // moved to trash when the index step failed, and it STAYS there.
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".json")));
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+    // The commit never ran: it sits AFTER the index step.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, DeleteCommitFailurePropagatesVerbatim) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Healthy index, faulty VCS: Create ran on the fixture store, the
+    // Delete runs on a store wired to FaultVcs.
+    FaultVcs faulty;
+    Store failing(dir_, faulty, idx_);
+    failing.SetClock(FakeInstant);
+
+    const auto r = failing.Delete(id);
+    ASSERT_FALSE(r.has_value());
+    // store.go:418-420 propagates the commit error VERBATIM (no wrap).
+    EXPECT_EQ(r.error().message, "boom");
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
+
+    // The moves and the index removal DID happen before the commit
+    // (store.go:408-417); no rollback undoes them.
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+    EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
+    EXPECT_EQ(faulty.Calls(), 1);
+    EXPECT_EQ(faulty.LastMessage(), "delete " + id);
+    EXPECT_EQ(faulty.LastPaths(),
+              (std::vector<std::string>{
+                  id + ".json", ".trash/" + id + ".json"}));
+}
+
+TEST_F(StoreTest, DeleteRecreatesMissingTrashPrivately) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Someone deleted .trash out from under the store: Delete's
+    // MkdirAll mirror (store.go:395) recreates it privately, like
+    // CreatePrivateChain pins created levels at 0700.
+    std::error_code ec;
+    fs::remove_all(dir_ / ".trash", ec);
+    ASSERT_FALSE(ec);
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    const auto st = fs::status(dir_ / ".trash");
+    ASSERT_TRUE(fs::is_directory(st));
+    EXPECT_EQ((st.permissions() & fs::perms::owner_all), fs::perms::owner_all);
+    EXPECT_EQ((st.permissions() & (fs::perms::group_read |
+                                   fs::perms::group_write |
+                                   fs::perms::group_exec |
+                                   fs::perms::others_read |
+                                   fs::perms::others_write |
+                                   fs::perms::others_exec)),
+              fs::perms::none);
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+}
+
+TEST_F(StoreTest, DeleteHasNoStateGate) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Archive the note first: Delete gates on NOTHING but readability
+    // (store.go:389-393 is Read then straight to the moves).
+    Patch p;
+    p.state = "archived";
+    const auto edited = store_->Edit(id, p, FakeNow());
+    ASSERT_TRUE(edited.has_value())
+        << (edited ? "" : edited.error().message);
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
+    EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
+}
+
+TEST_F(StoreTest, DeleteMovesPrefixSymlinkToDirectoryLikeGoTree) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // A prefix-matching SYMLINK-TO-DIRECTORY: Go's DirEntry.IsDir
+    // reflects the DIRENT (type L, not D), so the Go tree MOVES it
+    // (oracle-verified against the real store); the port's
+    // symlink_status dir test must agree (ruling 6). The target sits
+    // under a dot-prefixed name so enumeration never sees it.
+    fs::create_directory(dir_ / ".target");
+    std::error_code lec;
+    fs::create_directory_symlink(dir_ / ".target",
+                                 dir_ / (id + ".symdir"), lec);
+    ASSERT_FALSE(lec);
+
+    const auto r = store_->Delete(id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+
+    // The symlink itself moved (rename moves the LINK, not the
+    // target): gone from the notes directory, present in trash still
+    // a symlink, and staged as its own alternating pair.
+    EXPECT_EQ(fs::symlink_status(dir_ / (id + ".symdir")).type(),
+              fs::file_type::not_found);
+    EXPECT_TRUE(fs::is_symlink(dir_ / ".trash" / (id + ".symdir")));
+    EXPECT_TRUE(fs::is_directory(dir_ / ".target"))
+        << "the symlink TARGET must stay put";
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].paths,
+              (std::vector<std::string>{
+                  id + ".json", ".trash/" + id + ".json",
+                  id + ".symdir", ".trash/" + id + ".symdir"}));
 }
 
 }  // namespace
