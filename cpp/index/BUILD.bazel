@@ -30,3 +30,16 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# Slice 3.4: the phase-3 integration proof — a REAL store wired to the
+# REAL index (Go's TestStoreMutationPath/TestStoreAll counterparts).
+cc_test(
+    name = "store_integration_test",
+    srcs = ["store_integration_test.cc"],
+    deps = [
+        ":index",
+        "//domain:domain",
+        "//store:store",
+        "@googletest//:gtest_main",
+    ],
+)
