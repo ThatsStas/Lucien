@@ -180,6 +180,11 @@ std::string_view TrimAsciiSpace(std::string_view s) {
     return s;
 }
 
+// The audio extension set (store.go:31), shared by NormExt,
+// SupportedAudioExt and ParseBufferName.
+constexpr std::array<std::string_view, 5> kAudioExts{
+    "m4a", "mp3", "wav", "ogg", "flac"};
+
 // store.go:763-769: lower(strip-leading-dot(trim(ext))), then membership
 // in audioExts. The error quotes the NORMALISED ext with Go's %q.
 // DISCLOSED nuance: the lowering is byte-wise (ASCII repertoire), while
@@ -194,8 +199,6 @@ std::expected<std::string, StoreError> NormExt(std::string_view ext) {
         c = static_cast<char>(
             std::tolower(static_cast<unsigned char>(c)));
     }
-    static constexpr std::array<std::string_view, 5> kAudioExts{
-        "m4a", "mp3", "wav", "ogg", "flac"};
     for (const auto allowed : kAudioExts) {
         if (allowed == std::string_view(e)) return e;
     }
@@ -204,7 +207,89 @@ std::expected<std::string, StoreError> NormExt(std::string_view ext) {
         "unsupported audio format: " + domain::QuoteGo(e)});
 }
 
+// Go's filepath.Base replica (path.go; probed against go1.27.4):
+// empty -> "."; trailing separators stripped; an all-separator input
+// returns a single "/"; otherwise the last component. libstdc++'s
+// path::filename() diverges on the trailing-slash class ("<id>.1.m4a/"
+// -> Go "<id>.1.m4a", filename() ""), so the replica is used at the
+// ownership check AND both path joins. A base that passes the prefix
+// check always starts with the ULID-shaped id and can never be "/" or
+// ".", so the joins stay children of the notes directory.
+std::string GoBase(std::string_view path) {
+    if (path.empty()) {
+        return ".";
+    }
+    while (!path.empty() && path.back() == '/') {
+        path.remove_suffix(1);
+    }
+    if (path.empty()) {
+        return "/";  // consisted entirely of separators
+    }
+    const auto slash = path.rfind('/');
+    if (slash == std::string_view::npos) {
+        return std::string(path);
+    }
+    return std::string(path.substr(slash + 1));
+}
+
+// store.go:520-540: validates a numbered audio buffer file name
+// (<id>.<n>.<ext>) owned by id, returning the buffer number and the
+// normalized extension. filepath.Base semantics (via GoBase): directory
+// components are stripped first, so a "./"-prefixed name of the note's
+// own buffer is accepted. The number goes through the strconv.Atoi
+// replica (ParseGoAtoi): signs accepted, int64 range-checked; num < 1
+// rejects. The extension is lowered byte-wise (the NormExt disclosure
+// applies).
+struct ParsedBuffer {
+    long long num;  // Go's int is 64-bit on the port targets
+    std::string ext;
+};
+
+std::optional<ParsedBuffer> ParseBufferName(std::string_view id,
+                                            std::string_view name) {
+    const std::string base = GoBase(name);
+    const std::string prefix = std::string(id) + ".";
+    if (!base.starts_with(prefix)) {
+        return std::nullopt;
+    }
+    const std::string_view mid(base.data() + prefix.size(),
+                               base.size() - prefix.size());
+    const auto dot = mid.rfind('.');
+    if (dot == std::string_view::npos || dot == 0) {
+        return std::nullopt;  // Go's dot <= 0: no dot, or empty middle
+    }
+    const auto num = ParseGoAtoi(mid.substr(0, dot));
+    if (!num || *num < 1) {
+        return std::nullopt;
+    }
+    std::string ext(mid.substr(dot + 1));
+    for (char& c : ext) {
+        c = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(c)));
+    }
+    for (const auto allowed : kAudioExts) {
+        if (allowed == std::string_view(ext)) {
+            return ParsedBuffer{*num, ext};
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace
+
+bool SupportedAudioExt(std::string_view ext) {
+    // store.go:773-775: the NormExt normalization, membership only.
+    std::string e(TrimAsciiSpace(ext));
+    if (!e.empty() && e[0] == '.') e.erase(0, 1);
+    for (char& c : e) {
+        c = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(c)));
+    }
+    for (const auto allowed : kAudioExts) {
+        if (allowed == std::string_view(e)) return true;
+    }
+    return false;
+}
 
 // --- recording doubles (vcs_null.go counterparts) --------------------------
 
@@ -971,6 +1056,146 @@ std::expected<domain::Note, StoreError> Store::FailStep(
     // sample. The Go Info/Warn log lines are deferred with the logging
     // slice.
     if (auto pm = persist(*n, {}, "", false, true); !pm) {
+        return std::unexpected(pm.error());
+    }
+    return *n;
+}
+
+std::expected<std::vector<std::string>, StoreError> Store::AudioBuffers(
+    const std::string& id) {
+    std::lock_guard lock(mu_);
+    // store.go:545-569. No existence gate, no ULID gate: the id never
+    // reaches a path, only the directory listing's own names are
+    // examined. ReadDir's sorted order is irrelevant here — the RESULT
+    // is sorted by buffer NUMBER (store.go:563), and std::sort mirrors
+    // Go's unstable sort.Slice (ties, reachable only via hand-made
+    // signed duplicates like "1" and "+1", are unspecified in both).
+    struct Found {
+        std::string name;
+        long long num;
+    };
+    std::vector<Found> found;
+    std::error_code ec;
+    fs::directory_iterator it(dir_, ec), end;
+    if (ec) {
+        return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+    }
+    for (; it != end; it.increment(ec)) {
+        if (ec) {
+            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+        }
+        const std::string name = it->path().filename().string();
+        // The dir test uses the entry's own type (ruling 6).
+        std::error_code pec;
+        const auto st = fs::symlink_status(it->path(), pec);
+        if (!pec && fs::is_directory(st)) continue;
+        if (auto parsed = ParseBufferName(id, name)) {
+            found.push_back(Found{name, parsed->num});
+        }
+    }
+    std::sort(found.begin(), found.end(),
+              [](const Found& a, const Found& b) { return a.num < b.num; });
+    std::vector<std::string> names;
+    names.reserve(found.size());
+    for (const auto& f : found) {
+        names.push_back(f.name);
+    }
+    return names;
+}
+
+std::expected<std::vector<std::byte>, StoreError> Store::ReadBuffer(
+    const std::string& id, const std::string& name) {
+    std::lock_guard lock(mu_);
+    // store.go:573-578. Ownership check first; the rejection text
+    // mirrors "notestore: %q is not an audio buffer of %s".
+    if (!ParseBufferName(id, name)) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::Validation,
+            "notestore: " + domain::QuoteGo(name) +
+                " is not an audio buffer of " + id});
+    }
+    // filepath.Base semantics (GoBase): the path join uses the BASENAME
+    // only, so directory components in the caller's name can never
+    // steer the read outside the notes directory.
+    const auto path = dir_ / GoBase(name);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return std::unexpected(IoFlatten(errno));
+    }
+    std::vector<std::byte> bytes;
+    char buf[65536];
+    for (;;) {
+        const auto nr = ::read(fd, buf, sizeof buf);
+        if (nr < 0) {
+            const int err = errno;
+            if (err == EINTR) continue;
+            ::close(fd);
+            return std::unexpected(IoFlatten(err));
+        }
+        if (nr == 0) break;
+        bytes.insert(bytes.end(),
+                     reinterpret_cast<const std::byte*>(buf),
+                     reinterpret_cast<const std::byte*>(buf) + nr);
+    }
+    ::close(fd);
+    return bytes;
+}
+
+std::expected<void, StoreError> Store::DeleteBuffers(
+    const std::string& id, const std::vector<std::string>& names,
+    const std::string& commit_msg) {
+    std::lock_guard lock(mu_);
+    // store.go:584-599. VALIDATION-FIRST: every name is checked before
+    // any removal, so a mixed list aborts whole.
+    for (const auto& name : names) {
+        if (!ParseBufferName(id, name)) {
+            return std::unexpected(StoreError{
+                StoreErrorKind::Validation,
+                "notestore: " + domain::QuoteGo(name) +
+                    " is not an audio buffer of " + id});
+        }
+    }
+    // Removal tolerates ENOENT (store.go:591 os.IsNotExist): already-
+    // deleted buffers are not an error, so a crashed step re-runs
+    // indistinguishably (DESIGN.md 4). Other errors propagate with the
+    // flattened errno reason (disclosure 4's category).
+    for (const auto& name : names) {
+        std::error_code rec;
+        fs::remove(dir_ / GoBase(name), rec);
+        if (rec && rec != std::errc::no_such_file_or_directory) {
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, rec.message()});
+        }
+    }
+    // Conditional commit: the message set AND the list non-empty
+    // (store.go:595). The commit carries the names AS GIVEN (Go passes
+    // names, not basenames); the error propagates verbatim.
+    if (!commit_msg.empty() && !names.empty()) {
+        if (auto c = vcs_.CommitPaths(names, commit_msg); !c) {
+            return std::unexpected(c.error());
+        }
+    }
+    return {};
+}
+
+std::expected<domain::Note, StoreError> Store::ResetToPending(
+    const std::string& id) {
+    std::lock_guard lock(mu_);
+    // store.go:605-619. Boot recovery for crash-mid-step (DESIGN.md 6
+    // rule 3): a running note goes back to pending. ANY other status
+    // is a no-op returning the note untouched — no persist at all.
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+    if (n->processing.status != domain::StatusRunning) {
+        return *n;
+    }
+    n->processing.status = std::string(domain::StatusPending);
+    // Bookkeeping only: no clock sample, no commit, no wake. The Go
+    // "note re-armed after boot" log line is deferred with the logging
+    // slice.
+    if (auto pm = persist(*n, {}, "", false, false); !pm) {
         return std::unexpected(pm.error());
     }
     return *n;

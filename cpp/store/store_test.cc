@@ -4,7 +4,9 @@
 // mutex hardening under concurrent Creates; slice 2.3 adds the append
 // family (AppendText/AppendAudio, buffer numbering, the transcription
 // gate); slice 2.4 Edit/Patch; slice 2.5 Delete (the trash move); slice
-// 2.6 the worker transitions (Claim/CompleteStep/FailStep). Ids are
+// 2.6 the worker transitions (Claim/CompleteStep/FailStep); slice 2.7 the
+// buffer helpers (AudioBuffers/ReadBuffer/DeleteBuffers), ResetToPending
+// and SupportedAudioExt. Ids are
 // NOT deterministic (the store draws real entropy like Go's
 // crand.Reader); the tests pin structure, ordering and byte contracts
 // instead, the way the Go suite does.
@@ -2299,6 +2301,422 @@ TEST_F(StoreTest, ClaimRejectionQuotesFailedStatusToo) {
               "status is \"failed\"");
     // The rejected claim left no trace.
     EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+// --- Worker support: buffers and boot recovery (slice 2.7) --------------------
+
+TEST_F(StoreTest, AudioBuffersListsNumberedBuffersInCaptureOrder) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Hand-place more buffers: the NUMBER decides the order, not the
+    // name (store.go:563 sorts by num), so 10 trails 2 even though it
+    // leads lexicographically. Signed middles and upper-case extensions
+    // are valid (strconv.Atoi accepts '+', parseBufferName lowers).
+    WriteFile(dir_ / (id + ".2.m4a"), "two");
+    WriteFile(dir_ / (id + ".3.ogg"), "three");
+    WriteFile(dir_ / (id + ".+4.flac"), "four");
+    WriteFile(dir_ / (id + ".5.WAV"), "five");
+    WriteFile(dir_ / (id + ".10.wav"), "ten");
+    // A prefix-matching DIRECTORY is skipped (store.go:556-558).
+    fs::create_directory(dir_ / (id + ".junk"));
+
+    const auto bufs = store_->AudioBuffers(id);
+    ASSERT_TRUE(bufs.has_value()) << (bufs ? "" : bufs.error().message);
+    EXPECT_EQ(*bufs,
+              (std::vector<std::string>{
+                  id + ".1.m4a", id + ".2.m4a", id + ".3.ogg",
+                  id + ".+4.flac", id + ".5.WAV", id + ".10.wav"}));
+}
+
+TEST_F(StoreTest, AudioBuffersIgnoresForeignAndMalformedNames) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Every one of these fails parseBufferName (store.go:520-540):
+    // zero number, non-numeric middle, unsupported extension, garbage
+    // middle, foreign prefix, dash-separated name, dot-hidden name,
+    // NO DOT at all ("<id>.m4a": mid has no '.'), and the dot == 0
+    // shape ("<id>..m4a": empty middle before the dot).
+    WriteFile(dir_ / (id + ".0.m4a"), "zero");
+    WriteFile(dir_ / (id + ".x.m4a"), "letters");
+    WriteFile(dir_ / (id + ".1.exe"), "wrong ext");
+    WriteFile(dir_ / (id + ".abc.m4a"), "garbage");
+    WriteFile(dir_ / (std::string(kUlidB) + ".1.m4a"), "foreign");
+    WriteFile(dir_ / (id + "-other.m4a"), "dash");
+    WriteFile(dir_ / ("." + id + ".1.m4a"), "hidden");
+    WriteFile(dir_ / (id + ".m4a"), "no dot");
+    WriteFile(dir_ / (id + "..m4a"), "empty middle");
+
+    const auto bufs = store_->AudioBuffers(id);
+    ASSERT_TRUE(bufs.has_value()) << (bufs ? "" : bufs.error().message);
+    EXPECT_EQ(*bufs, std::vector<std::string>({id + ".1.m4a"}))
+        << "only the well-formed numbered buffer of THIS id survives";
+}
+
+TEST_F(StoreTest, AudioBuffersHasNoExistenceGate) {
+    ASSERT_TRUE(store_->Init().has_value());
+    // Go's AudioBuffers never checks the note's existence and never
+    // joins the id into a path (store.go:545-569): an unknown id simply
+    // enumerates nothing, and a traversal-shaped id can never reach the
+    // filesystem because only DIRECTORY LISTING names are examined.
+    const auto unknown = store_->AudioBuffers(kUlidA);
+    ASSERT_TRUE(unknown.has_value())
+        << (unknown ? "" : unknown.error().message);
+    EXPECT_TRUE(unknown->empty());
+    const auto evil = store_->AudioBuffers("../evil");
+    ASSERT_TRUE(evil.has_value())
+        << (evil ? "" : evil.error().message);
+    EXPECT_TRUE(evil->empty());
+}
+
+TEST_F(StoreTest, ReadBufferReturnsBytesAndRejectsForeignNames) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto bytes = store_->ReadBuffer(id, id + ".1.m4a");
+    ASSERT_TRUE(bytes.has_value())
+        << (bytes ? "" : bytes.error().message);
+    EXPECT_EQ(*bytes, Bytes("payload"));
+
+    // filepath.Base normalization: a "./"-prefixed name of the note's
+    // OWN buffer is accepted (Base strips the prefix, store.go:577).
+    const auto dotted = store_->ReadBuffer(id, "./" + id + ".1.m4a");
+    ASSERT_TRUE(dotted.has_value())
+        << (dotted ? "" : dotted.error().message);
+    EXPECT_EQ(*dotted, Bytes("payload"));
+    // ..-prefixed too: Base reduces it to the bare name.
+    const auto parented = store_->ReadBuffer(id, "../" + id + ".1.m4a");
+    ASSERT_TRUE(parented.has_value())
+        << (parented ? "" : parented.error().message);
+    EXPECT_EQ(*parented, Bytes("payload"));
+
+    // Rejections: the "notestore: %q is not an audio buffer of %s"
+    // shape (store.go:575), %q-quoted name.
+    auto expect_rejected = [&](const std::string& name) {
+        const auto r = store_->ReadBuffer(id, name);
+        ASSERT_FALSE(r.has_value()) << name;
+        EXPECT_EQ(r.error().kind, StoreErrorKind::Validation) << name;
+        EXPECT_EQ(r.error().message,
+                  "notestore: " + domain::QuoteGo(name) +
+                      " is not an audio buffer of " + id)
+            << name;
+    };
+    expect_rejected(id + ".json");       // the note itself
+    expect_rejected(id + ".1.exe");      // unsupported extension
+    expect_rejected(id + ".0.m4a");      // zero number
+    expect_rejected(id + ".x.m4a");      // non-numeric middle
+    expect_rejected(std::string(kUlidB) + ".1.m4a");  // foreign id
+    expect_rejected("../../etc/passwd"); // true traversal: Base saves it
+
+    // A well-formed name whose file is absent: the raw read error,
+    // flattened (store.go:577 returns os.ReadFile's error verbatim).
+    const auto phantom = store_->ReadBuffer(id, id + ".9.m4a");
+    ASSERT_FALSE(phantom.has_value());
+    EXPECT_EQ(phantom.error().kind, StoreErrorKind::Io);
+    EXPECT_EQ(phantom.error().message, "No such file or directory");
+}
+
+TEST_F(StoreTest, DeleteBuffersRemovesAndCommitsConditionally) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    WriteFile(dir_ / (id + ".2.m4a"), "two");
+
+    // Happy path: both buffers removed, the commit carries the names
+    // AS GIVEN (store.go:596 passes names, not basenames), and neither
+    // the index nor the wake hook is involved (buffers are not indexed
+    // content; deletion arms no pending note).
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+    const std::size_t upserts_before = idx_.Upserts().size();
+    const auto r = store_->DeleteBuffers(
+        id, {id + ".1.m4a", id + ".2.m4a"}, "transcribe " + id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".2.m4a")));
+    EXPECT_EQ(wakes, 0);
+    EXPECT_EQ(idx_.Upserts().size(), upserts_before);
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "transcribe " + id);
+    EXPECT_EQ(commits[1].paths,
+              (std::vector<std::string>{id + ".1.m4a", id + ".2.m4a"}));
+
+    // Empty commit message: removals happen, NO commit (store.go:595).
+    WriteFile(dir_ / (id + ".3.m4a"), "three");
+    const auto nocmt = store_->DeleteBuffers(id, {id + ".3.m4a"}, "");
+    ASSERT_TRUE(nocmt.has_value())
+        << (nocmt ? "" : nocmt.error().message);
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".3.m4a")));
+    EXPECT_EQ(vcs_.Commits().size(), 2u);
+
+    // Empty name list with a message: the len(names) > 0 guard skips
+    // the commit (store.go:595).
+    const auto empty = store_->DeleteBuffers(id, {}, "transcribe x");
+    ASSERT_TRUE(empty.has_value())
+        << (empty ? "" : empty.error().message);
+    EXPECT_EQ(vcs_.Commits().size(), 2u);
+
+    // Already-deleted buffers are NOT an error (store.go:591 tolerates
+    // IsNotExist): a crashed step re-runs indistinguishably (DESIGN.md
+    // 4). The commit still runs (names non-empty, msg set).
+    const auto ghost = store_->DeleteBuffers(
+        id, {id + ".7.m4a"}, "transcribe " + id);
+    ASSERT_TRUE(ghost.has_value())
+        << (ghost ? "" : ghost.error().message);
+    EXPECT_EQ(vcs_.Commits().size(), 3u);
+    EXPECT_EQ(vcs_.Commits()[2].paths,
+              std::vector<std::string>({id + ".7.m4a"}));
+
+    // THE DISCRIMINATING PIN for "names AS GIVEN" (store.go:596): a
+    // "./"-prefixed name keeps its prefix in the recorded commit paths
+    // while the removal still happens through the basename join. Bare
+    // names cannot tell the two behaviours apart; this case can.
+    WriteFile(dir_ / (id + ".8.m4a"), "eight");
+    const auto prefixed = store_->DeleteBuffers(
+        id, {"./" + id + ".8.m4a"}, "cleanup " + id);
+    ASSERT_TRUE(prefixed.has_value())
+        << (prefixed ? "" : prefixed.error().message);
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".8.m4a")));
+    EXPECT_EQ(vcs_.Commits().size(), 4u);
+    EXPECT_EQ(vcs_.Commits()[3].paths,
+              std::vector<std::string>{"./" + id + ".8.m4a"});
+}
+
+TEST_F(StoreTest, DeleteBuffersCommitErrorPropagatesVerbatim) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // The commit error propagates VERBATIM (store.go:597-598), no wrap.
+    // The ghost name keeps the removal tolerant (ENOENT) so the flow
+    // reaches the commit with the faulty VCS wired in.
+    FaultVcs faulty;
+    Store failing(dir_, faulty, idx_);
+    failing.SetClock(FakeInstant);
+
+    const auto r = failing.DeleteBuffers(id, {id + ".9.m4a"}, "cleanup");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().message, "boom");
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
+    EXPECT_EQ(faulty.Calls(), 1);
+    EXPECT_EQ(faulty.LastMessage(), "cleanup");
+}
+
+TEST_F(StoreTest, BufferNamesWithTrailingSlashMatchGoBaseSemantics) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Go's filepath.Base strips trailing separators BEFORE the
+    // ownership check (probed: Base("<id>.1.m4a/") == "<id>.1.m4a"),
+    // while libstdc++'s path::filename() returns "" for the same
+    // input. The GoBase replica is used at the ownership check AND
+    // both joins, so the trailing-slash name is ACCEPTED here exactly
+    // as in Go — and the joins still resolve through the basename.
+    const auto bytes = store_->ReadBuffer(id, id + ".1.m4a/");
+    ASSERT_TRUE(bytes.has_value())
+        << (bytes ? "" : bytes.error().message);
+    EXPECT_EQ(*bytes, Bytes("payload"));
+
+    // Removal through the trailing-slash name: the file goes via the
+    // basename join, and the commit records the name AS GIVEN (slash
+    // and all, store.go:596).
+    const auto r = store_->DeleteBuffers(
+        id, {id + ".1.m4a/"}, "cleanup " + id);
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
+    EXPECT_EQ(vcs_.Commits().size(), 2u);
+    EXPECT_EQ(vcs_.Commits()[1].paths,
+              std::vector<std::string>({id + ".1.m4a/"}));
+}
+
+TEST_F(StoreTest, AudioBuffersEnumeratesPrefixSymlinkToDirectory) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // K7's second clause: the dir test uses the entry's OWN type, so a
+    // prefix-matching symlink-to-directory that parses as a buffer name
+    // is ENUMERATED (Go's DirEntry.IsDir is false for it; ruling 6).
+    fs::create_directory(dir_ / ".target");
+    std::error_code lec;
+    fs::create_directory_symlink(dir_ / ".target",
+                                 dir_ / (id + ".6.m4a"), lec);
+    ASSERT_FALSE(lec);
+
+    const auto bufs = store_->AudioBuffers(id);
+    ASSERT_TRUE(bufs.has_value()) << (bufs ? "" : bufs.error().message);
+    EXPECT_EQ(*bufs,
+              (std::vector<std::string>{id + ".1.m4a", id + ".6.m4a"}));
+}
+
+TEST_F(StoreTest, DeleteBuffersValidatesEveryNameBeforeRemovingAny) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    WriteFile(dir_ / (id + ".2.m4a"), "two");
+
+    // The validation pass (store.go:585-589) runs BEFORE any removal:
+    // a mixed list aborts whole, the good buffer stays on disk.
+    const auto r = store_->DeleteBuffers(
+        id, {id + ".1.m4a", id + ".1.exe"}, "transcribe " + id);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
+    EXPECT_EQ(r.error().message,
+              "notestore: " + domain::QuoteGo(id + ".1.exe") +
+                  " is not an audio buffer of " + id);
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".1.m4a")))
+        << "validation-first: the good buffer must survive";
+    EXPECT_TRUE(fs::exists(dir_ / (id + ".2.m4a")));
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, ResetToPendingFlipsRunningBackWithoutSideEffects) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    ASSERT_EQ(claimed->processing.status,
+              std::string(domain::StatusRunning));
+
+    // Boot recovery (DESIGN.md 6 rule 3): the running note goes back to
+    // pending. BOOKKEEPING ONLY: modified untouched (the stepped clock
+    // proves no stamp was taken), no commit, no wake, but the file IS
+    // persisted and the index upserted (store.go:614).
+    int clock_calls = 0;
+    const auto stepped = FakeNow() + std::chrono::seconds(7);
+    store_->SetClock([&clock_calls, stepped] {
+        ++clock_calls;
+        return stepped;
+    });
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    const auto reset = store_->ResetToPending(id);
+    ASSERT_TRUE(reset.has_value())
+        << (reset ? "" : reset.error().message);
+    EXPECT_EQ(reset->processing.status,
+              std::string(domain::StatusPending));
+    EXPECT_EQ(clock_calls, 0) << "ResetToPending must not sample the clock";
+    EXPECT_EQ(wakes, 0) << "ResetToPending must not fire the wake hook";
+    EXPECT_EQ(reset->modified, seed->modified)
+        << "modified is untouched (bookkeeping only)";
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"status\": \"pending\""), std::string::npos);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);  // no commit
+    EXPECT_EQ(idx_.Upserts().size(), 3u);  // create + claim + reset
+
+    // The Go "note re-armed after boot" log line is deferred with the
+    // logging slice, same ruling as the others.
+}
+
+TEST_F(StoreTest, ResetToPendingIsANoOpForAnyOtherStatus) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // PENDING: no-op, no persist at all (store.go:610-612 returns
+    // BEFORE the stamp/persist): upserts and the file stay untouched.
+    const std::string before = ReadFile(dir_ / (id + ".json"));
+    const auto pending = store_->ResetToPending(id);
+    ASSERT_TRUE(pending.has_value())
+        << (pending ? "" : pending.error().message);
+    EXPECT_EQ(pending->processing.status,
+              std::string(domain::StatusPending));
+    EXPECT_EQ(idx_.Upserts().size(), 1u);
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), before);
+
+    // FAILED: also a no-op.
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    const auto failed = store_->FailStep(
+        id, "tag", 1, std::nullopt, "dead");
+    ASSERT_TRUE(failed.has_value())
+        << (failed ? "" : failed.error().message);
+    const std::size_t upserts_after_failed = idx_.Upserts().size();
+    const auto again = store_->ResetToPending(id);
+    ASSERT_TRUE(again.has_value())
+        << (again ? "" : again.error().message);
+    EXPECT_EQ(again->processing.status,
+              std::string(domain::StatusFailed));
+    EXPECT_EQ(idx_.Upserts().size(), upserts_after_failed);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+
+    // Read errors surface verbatim.
+    const auto missing = store_->ResetToPending(kUlidA);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
+}
+
+TEST_F(StoreTest, SupportedAudioExtNormalizesAndChecksMembership) {
+    // store.go:773-775: lower(strip-leading-dot(trim(ext))) then
+    // membership. The API layer uses it for 415 decisions.
+    EXPECT_TRUE(SupportedAudioExt("m4a"));
+    EXPECT_TRUE(SupportedAudioExt("M4A"));
+    EXPECT_TRUE(SupportedAudioExt(".wav"));
+    EXPECT_TRUE(SupportedAudioExt("  ogg  "));
+    EXPECT_TRUE(SupportedAudioExt("FLAC"));
+    EXPECT_FALSE(SupportedAudioExt("exe"));
+    EXPECT_FALSE(SupportedAudioExt(""));
+    EXPECT_FALSE(SupportedAudioExt("m4"));
+    EXPECT_FALSE(SupportedAudioExt("m4aa"));
+    // Disclosure 3's inverse direction: an extension padded with exotic
+    // Unicode whitespace normalises in Go (accepted) but fails here.
+    EXPECT_FALSE(SupportedAudioExt("m4a\u00a0"));
 }
 
 }  // namespace

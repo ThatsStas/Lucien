@@ -12,8 +12,10 @@
 // clock/wake hooks; slice 2.3 added the append family (AppendText /
 // AppendAudio); slice 2.4 added Edit/Patch; slice 2.5 added Delete (the
 // trash move; retention GC is phase 4); slice 2.6 added the worker
-// transitions (Claim/CompleteStep/FailStep). Later phase-2 slices land
-// the buffer/ResetToPending helpers and the git executor + logging.
+// transitions (Claim/CompleteStep/FailStep); slice 2.7 added the buffer
+// helpers (AudioBuffers/ReadBuffer/DeleteBuffers), ResetToPending and
+// SupportedAudioExt. Later phase-2 slices land the git executor +
+// logging.
 // LOGGING IS DEFERRED with the git executor: with NullVcs the Go "note
 // committed" log line would claim a commit that never ran, so the line
 // lands when commits become real.
@@ -146,6 +148,13 @@ struct Patch {
     std::optional<EntryEdit> entry_edit;
 };
 
+// Reports whether an extension (no dot required, any case) is a storable
+// audio format. Used by the API layer for 415 decisions (store.go:773).
+// The normalization mirrors NormExt: ASCII-space trim, leading-dot
+// strip, byte-wise lowering — disclosure 3 applies (exotic-Unicode
+// whitespace padding fails here where Go accepts).
+bool SupportedAudioExt(std::string_view ext);
+
 class Store {
   public:
     Store(std::filesystem::path dir, Vcs& vcs, Index& idx);
@@ -229,6 +238,41 @@ class Store {
         const std::string& id, const std::string& step, int retry_count,
         std::optional<Clock::time_point> next_retry,
         std::string last_err);
+
+    // Lists the note's audio buffer files ordered by BUFFER NUMBER
+    // (capture order), so a multi-buffer transcription replays them in
+    // sequence (store.go:545). Unnumbered or foreign files are ignored.
+    // No existence gate and no ULID gate: the id never reaches a path,
+    // only the directory listing's own names are examined (Go carries
+    // the same shape).
+    std::expected<std::vector<std::string>, StoreError> AudioBuffers(
+        const std::string& id);
+
+    // Reads one audio buffer's bytes. A name that does not belong to
+    // the note or is not a numbered audio buffer is rejected with the
+    // "notestore: %q is not an audio buffer of %s" shape (store.go:573).
+    // filepath.Base semantics apply to the name: directory components
+    // are stripped before the ownership check and the path join.
+    std::expected<std::vector<std::byte>, StoreError> ReadBuffer(
+        const std::string& id, const std::string& name);
+
+    // Removes audio buffer files and, when commit_msg is set, commits
+    // the deletions (DESIGN.md 10 transcribe cleanup; store.go:584).
+    // Every name is validated BEFORE any removal (mixed lists abort
+    // whole). Already-deleted buffers are NOT an error: re-running a
+    // crashed step must be indistinguishable from running it once
+    // (DESIGN.md 4). The index and the wake hook are not involved.
+    std::expected<void, StoreError> DeleteBuffers(
+        const std::string& id, const std::vector<std::string>& names,
+        const std::string& commit_msg);
+
+    // Boot recovery (DESIGN.md 6 rule 3; store.go:605): flips a claimed
+    // (running) note back to pending. Bookkeeping only: modified is
+    // untouched, nothing commits, no wake, no clock sample. A no-op for
+    // notes in any other status. The Go "note re-armed after boot" log
+    // line is deferred with the logging slice.
+    std::expected<domain::Note, StoreError> ResetToPending(
+        const std::string& id);
 
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and
