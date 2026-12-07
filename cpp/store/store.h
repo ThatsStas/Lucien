@@ -11,10 +11,12 @@
 // (DESIGN.md 2), the Vcs/Index seams with recording doubles, and the
 // clock/wake hooks; slice 2.3 added the append family (AppendText /
 // AppendAudio); slice 2.4 added Edit/Patch; slice 2.5 added Delete (the
-// trash move; retention GC is phase 4). Later phase-2 slices land
-// claim/complete/fail and the git executor. LOGGING IS DEFERRED with the
-// git executor: with NullVcs the Go "note committed" log line would claim
-// a commit that never ran, so the line lands when commits become real.
+// trash move; retention GC is phase 4); slice 2.6 added the worker
+// transitions (Claim/CompleteStep/FailStep). Later phase-2 slices land
+// the buffer/ResetToPending helpers and the git executor + logging.
+// LOGGING IS DEFERRED with the git executor: with NullVcs the Go "note
+// committed" log line would claim a commit that never ran, so the line
+// lands when commits become real.
 //
 // Carried disclosures: the Read gate uses the STRICT ulid::Parse (recorded
 // in ulid.h and the plan); IO error text is the flattened errno reason
@@ -196,6 +198,37 @@ class Store {
     // already-moved files in trash and skips the index/commit steps
     // (Go carries the same partial-move exposure). Trash GC is phase 4.
     std::expected<void, StoreError> Delete(const std::string& id);
+
+    // Worker-facing transitions (store.go:429-513). Claim flips a
+    // PENDING note to running and persists WITHOUT commit or wake
+    // (DESIGN.md 10: claims ride along into the next content commit);
+    // only a pending note can be claimed, which serializes claims per
+    // note. The Go "note claimed" log line is deferred with the logging
+    // slice.
+    std::expected<domain::Note, StoreError> Claim(const std::string& id);
+
+    // CompleteStep applies the step's content changes via `apply`,
+    // advances the chain to the next step (retry bookkeeping reset) and
+    // commits with the caller's DESIGN.md 10 message ("transcribe <id>"
+    // etc). The running claim rides along into this commit (store.go:449).
+    // `apply` runs UNDER the store mutex and must not call back into
+    // Store (ruling 11).
+    std::expected<domain::Note, StoreError> CompleteStep(
+        const std::string& id, const std::string& step,
+        const std::function<void(domain::Note&)>& apply,
+        const std::string& commit_msg);
+
+    // FailStep records retry bookkeeping WITHOUT a commit (DESIGN.md 10:
+    // "Not committed: retry bookkeeping"; store.go:483). next_retry
+    // engaged keeps the note pending for retry; disengaged marks it
+    // permanently failed. The worker owns the backoff computation; the
+    // store just persists what it is told. Unlike Claim, FailStep FIRES
+    // the worker wake hook (store.go:502). The Go Info/Warn log lines
+    // are deferred with the logging slice.
+    std::expected<domain::Note, StoreError> FailStep(
+        const std::string& id, const std::string& step, int retry_count,
+        std::optional<Clock::time_point> next_retry,
+        std::string last_err);
 
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and

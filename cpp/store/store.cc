@@ -854,6 +854,128 @@ std::expected<void, StoreError> Store::Delete(const std::string& id) {
     return {};
 }
 
+std::expected<domain::Note, StoreError> Store::Claim(const std::string& id) {
+    std::lock_guard lock(mu_);
+    // store.go:429-443. Only a PENDING note can be claimed, which
+    // serializes claims per note. The gate message mirrors
+    // "%w: claim needs pending, status is %q" with the sentinel text;
+    // the status is validate-gated to the ASCII trio, so QuoteGo is the
+    // trivial quoting it deserves.
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+    if (n->processing.status != domain::StatusPending) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::StepMismatch,
+            "processing step/status mismatch: claim needs pending, "
+            "status is " +
+                domain::QuoteGo(n->processing.status)});
+    }
+    n->processing.status = std::string(domain::StatusRunning);
+    // The claim RIDES ALONG into the next content commit: persist with
+    // commit=false and wake=false (store.go:438). No clock sample: the
+    // modified stamp does not move. The Go "note claimed" log line is
+    // deferred with the logging slice.
+    if (auto pm = persist(*n, {}, "", false, false); !pm) {
+        return std::unexpected(pm.error());
+    }
+    return *n;
+}
+
+std::expected<domain::Note, StoreError> Store::CompleteStep(
+    const std::string& id, const std::string& step,
+    const std::function<void(domain::Note&)>& apply,
+    const std::string& commit_msg) {
+    std::lock_guard lock(mu_);
+    // store.go:449-477. The gate demands the CURRENT step AND running;
+    // the message mirrors "%w: want %s/running, have %s/%s" — %s, not
+    // %q, so no quoting here.
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+    if (n->processing.step != step ||
+        n->processing.status != domain::StatusRunning) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::StepMismatch,
+            "processing step/status mismatch: want " + step +
+                "/running, have " + n->processing.step + "/" +
+                n->processing.status});
+    }
+    apply(*n);  // the caller's content changes, under the mutex
+    // Advance the chain and RESET the retry bookkeeping: Go replaces
+    // the whole Processing (store.go:459), dropping retry_count,
+    // next_retry_at and last_error with it.
+    n->processing = domain::Processing{};
+    n->processing.step = domain::NextStep(n->source.kind, step);
+    n->processing.status = std::string(domain::StatusPending);
+    n->modified = now_locked();  // the single clock sample (store.go:460)
+    // Fill in any missing entry stamps (store.go:461-465): the zero
+    // stamp is the default-constructed instant (the zero-time mapping).
+    for (auto& e : n->entries) {
+        if (e.ts == Clock::time_point{}) {
+            e.ts = n->modified;
+        }
+    }
+    // The nil->[] repair (store.go:466-468) is vacuous here: a
+    // std::vector has no nil state and serialises as [] either way.
+    n->dedup.content_hash = ContentHash(n->entries);
+    if (auto v = domain::Validate(*n); !v) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Validation, v.error()});
+    }
+    // Commit WITH wake (store.go:473): the worker is woken for the
+    // next pending step. The JSON alone rides the commit.
+    if (auto pm =
+            persist(*n, {n->id + ".json"}, commit_msg, true, true);
+        !pm) {
+        return std::unexpected(pm.error());
+    }
+    return *n;
+}
+
+std::expected<domain::Note, StoreError> Store::FailStep(
+    const std::string& id, const std::string& step, int retry_count,
+    std::optional<Clock::time_point> next_retry, std::string last_err) {
+    std::lock_guard lock(mu_);
+    // store.go:483-513. Same gate shape as CompleteStep ("%w: want
+    // %s/running, have %s/%s", %s not %q).
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+    if (n->processing.step != step ||
+        n->processing.status != domain::StatusRunning) {
+        return std::unexpected(StoreError{
+            StoreErrorKind::StepMismatch,
+            "processing step/status mismatch: want " + step +
+                "/running, have " + n->processing.step + "/" +
+                n->processing.status});
+    }
+    n->processing.retry_count = retry_count;
+    // last_error is ENGAGED UNCONDITIONALLY, even for the empty string
+    // (store.go:493-494 takes the address of the string regardless).
+    n->processing.last_error = std::move(last_err);
+    if (next_retry) {
+        // truncTime (store.go:495, 777-783): UTC + second-floor; the
+        // note goes BACK to PENDING for retry.
+        n->processing.next_retry_at = TruncateToSecond(*next_retry);
+        n->processing.status = std::string(domain::StatusPending);
+    } else {
+        n->processing.next_retry_at.reset();
+        n->processing.status = std::string(domain::StatusFailed);
+    }
+    // Bookkeeping persists WITHOUT a commit but WITH a wake
+    // (store.go:502): the worker re-arms for the retry. No clock
+    // sample. The Go Info/Warn log lines are deferred with the logging
+    // slice.
+    if (auto pm = persist(*n, {}, "", false, true); !pm) {
+        return std::unexpected(pm.error());
+    }
+    return *n;
+}
+
 std::expected<domain::Note, StoreError> Store::read_locked(
     const std::string& id) {
     // store.go:193-215. The ULID gate is STRICT in C++ (disclosed in

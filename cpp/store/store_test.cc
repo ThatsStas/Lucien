@@ -3,10 +3,11 @@
 // Read, All, the persist side-effect order, the recording doubles, and the
 // mutex hardening under concurrent Creates; slice 2.3 adds the append
 // family (AppendText/AppendAudio, buffer numbering, the transcription
-// gate); slice 2.4 Edit/Patch; slice 2.5 Delete (the trash move). Ids are
-// NOT deterministic (the store draws real entropy like Go's crand.Reader);
-// the tests pin structure, ordering and byte contracts instead, the way
-// the Go suite does.
+// gate); slice 2.4 Edit/Patch; slice 2.5 Delete (the trash move); slice
+// 2.6 the worker transitions (Claim/CompleteStep/FailStep). Ids are
+// NOT deterministic (the store draws real entropy like Go's
+// crand.Reader); the tests pin structure, ordering and byte contracts
+// instead, the way the Go suite does.
 
 #include "store.h"
 
@@ -1822,6 +1823,482 @@ TEST_F(StoreTest, DeleteMovesPrefixSymlinkToDirectoryLikeGoTree) {
               (std::vector<std::string>{
                   id + ".json", ".trash/" + id + ".json",
                   id + ".symdir", ".trash/" + id + ".symdir"}));
+}
+
+// --- Worker transitions (slice 2.6, store.go:429-513) ------------------------
+
+TEST_F(StoreTest, ClaimFlipsPendingToRunningWithoutCommitOrWake) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Fresh text note: the text chain starts at "tag", pending.
+    ASSERT_EQ(seed->processing.step, std::string(domain::StepTag));
+    ASSERT_EQ(seed->processing.status, std::string(domain::StatusPending));
+
+    // Step the clock so "modified did not move" discriminates, and make
+    // the clock COUNTING: Claim samples NO clock at all (store.go:429-443
+    // never calls s.Now()).
+    int clock_calls = 0;
+    const auto stepped = FakeNow() + std::chrono::seconds(1);
+    store_->SetClock([&clock_calls, stepped] {
+        ++clock_calls;
+        return stepped;
+    });
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    EXPECT_EQ(clock_calls, 0) << "Claim must not sample the clock";
+    EXPECT_EQ(wakes, 0) << "Claim must not fire the wake hook";
+    EXPECT_EQ(claimed->processing.status,
+              std::string(domain::StatusRunning));
+    EXPECT_EQ(claimed->processing.step,
+              std::string(domain::StepTag))
+        << "Claim flips STATUS only, the step stays";
+    EXPECT_EQ(claimed->modified, seed->modified)
+        << "Claim does not stamp modified";
+
+    // The claim RIDES INTO the next content commit: the file is written
+    // (persist with commit=false still writes + upserts) but nothing
+    // commits and the index hears about it.
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"status\": \"running\""), std::string::npos);
+    EXPECT_EQ(idx_.Upserts().size(), 2u);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);  // only the add-note commit
+}
+
+TEST_F(StoreTest, ClaimRequiresPendingStatus) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    const auto first = store_->Claim(id);
+    ASSERT_TRUE(first.has_value())
+        << (first ? "" : first.error().message);
+
+    // Second claim: only a PENDING note can be claimed (store.go:434-436),
+    // which serializes claims per note. The %q-quoted status mirrors
+    // Go's fmt.Errorf("%w: claim needs pending, status is %q", ...).
+    const auto second = store_->Claim(id);
+    ASSERT_FALSE(second.has_value());
+    EXPECT_EQ(second.error().kind, StoreErrorKind::StepMismatch);
+    EXPECT_EQ(second.error().message,
+              "processing step/status mismatch: claim needs pending, "
+              "status is \"running\"");
+
+    // The rejected claim left no trace: one upsert (the first claim),
+    // no commit, the file still says running.
+    EXPECT_EQ(idx_.Upserts().size(), 2u);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"status\": \"running\""), std::string::npos);
+}
+
+TEST_F(StoreTest, WorkerTransitionsSurfaceReadErrors) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto missing_claim = store_->Claim(kUlidA);
+    ASSERT_FALSE(missing_claim.has_value());
+    EXPECT_EQ(missing_claim.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(missing_claim.error().message,
+              "note not found: " + std::string(kUlidA));
+
+    const auto missing_complete = store_->CompleteStep(
+        kUlidA, "tag", [](domain::Note&) {}, "transcribe x");
+    ASSERT_FALSE(missing_complete.has_value());
+    EXPECT_EQ(missing_complete.error().kind, StoreErrorKind::NotFound);
+
+    const auto missing_fail =
+        store_->FailStep(kUlidA, "tag", 0, std::nullopt, "");
+    ASSERT_FALSE(missing_fail.has_value());
+    EXPECT_EQ(missing_fail.error().kind, StoreErrorKind::NotFound);
+
+    // The strict ULID gate rejects malformed ids before any filesystem
+    // contact (ruling 8); all three transitions inherit it through the
+    // same read_locked funnel, so one representative pin suffices.
+    const auto evil = store_->Claim("../evil");
+    ASSERT_FALSE(evil.has_value());
+    EXPECT_EQ(evil.error().kind, StoreErrorKind::NotFound);
+    EXPECT_EQ(evil.error().message, "note not found: ../evil");
+}
+
+TEST_F(StoreTest, CompleteStepAdvancesChainResetsBookkeepingAndCommits) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    ASSERT_EQ(seed->processing.step, std::string(domain::StepTranscribe));
+
+    // The real worker flow: claim, fail WITH a retry schedule (pending,
+    // retry bookkeeping set), claim again (retry_count SURVIVES the
+    // claim), then complete. CompleteStep must RESET the bookkeeping.
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    const auto failed = store_->FailStep(
+        id, "transcribe", 2, FakeInstant() + std::chrono::hours(24),
+        "whisper died");
+    ASSERT_TRUE(failed.has_value())
+        << (failed ? "" : failed.error().message);
+    ASSERT_EQ(failed->processing.retry_count, 2);
+    const auto reclamed = store_->Claim(id);
+    ASSERT_TRUE(reclamed.has_value())
+        << (reclamed ? "" : reclamed.error().message);
+    ASSERT_EQ(reclamed->processing.retry_count, 2)
+        << "Claim must not touch the retry bookkeeping";
+
+    // CompleteStep samples the clock EXACTLY ONCE (the modified stamp,
+    // store.go:460) and fires the wake hook (store.go:473 passes
+    // wake=true).
+    int clock_calls = 0;
+    const auto stepped = FakeNow() + std::chrono::seconds(3);
+    store_->SetClock([&clock_calls, stepped] {
+        ++clock_calls;
+        return stepped;
+    });
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    const auto done = store_->CompleteStep(
+        id, "transcribe",
+        [](domain::Note& n) {
+            // The audio note starts entry-less; apply adds a transcript
+            // entry with a ZERO stamp (must be filled) and bumps the
+            // priority (must ride into the commit).
+            n.entries.push_back(
+                domain::Entry{1, {}, "transcript", "hello world"});
+            n.priority = 7;
+        },
+        "transcribe " + id);
+    ASSERT_TRUE(done.has_value())
+        << (done ? "" : done.error().message);
+
+    // Chain advance: audio transcribe -> tag, back to pending.
+    EXPECT_EQ(done->processing.step, std::string(domain::StepTag));
+    EXPECT_EQ(done->processing.status,
+              std::string(domain::StatusPending));
+    // Bookkeeping reset (store.go:459 replaces the whole Processing).
+    EXPECT_EQ(done->processing.retry_count, 0);
+    EXPECT_FALSE(done->processing.next_retry_at.has_value());
+    EXPECT_FALSE(done->processing.last_error.has_value());
+    // One clock sample, landing on modified.
+    EXPECT_EQ(clock_calls, 1);
+    EXPECT_EQ(done->modified, stepped);
+    // The zero entry stamp was filled with modified (store.go:461-465).
+    ASSERT_EQ(done->entries.size(), 1u);
+    EXPECT_EQ(done->entries[0].ts, stepped);
+    // Hash recomputed over the entries (store.go:469).
+    EXPECT_EQ(done->dedup.content_hash, ContentHash(done->entries));
+    EXPECT_EQ(done->priority, 7);
+
+    // The commit carries the CALLER's message over the JSON alone.
+    const auto commits = vcs_.Commits();
+    ASSERT_EQ(commits.size(), 2u);
+    EXPECT_EQ(commits[1].message, "transcribe " + id);
+    EXPECT_EQ(commits[1].paths, std::vector<std::string>({id + ".json"}));
+    EXPECT_EQ(wakes, 1);
+    // Upserts: create, claim, fail, claim, complete.
+    EXPECT_EQ(idx_.Upserts().size(), 5u);
+
+    // The file on disk reflects the completion.
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"status\": \"pending\""), std::string::npos);
+    EXPECT_NE(file.find("\"priority\": 7"), std::string::npos);
+    EXPECT_NE(file.find("hello world"), std::string::npos);
+}
+
+TEST_F(StoreTest, CompleteStepGateMirrorsGoFormat) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Premature completion (pending, never claimed): the gate demands
+    // step/running and reports what it HAS (store.go:454-457, %s not %q).
+    const auto premature = store_->CompleteStep(
+        id, "transcribe", [](domain::Note&) {}, "transcribe x");
+    ASSERT_FALSE(premature.has_value());
+    EXPECT_EQ(premature.error().kind, StoreErrorKind::StepMismatch);
+    EXPECT_EQ(premature.error().message,
+              "processing step/status mismatch: want transcribe/running, "
+              "have transcribe/pending");
+
+    // Wrong step while running.
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    const auto wrong = store_->CompleteStep(
+        id, "tag", [](domain::Note&) {}, "transcribe x");
+    ASSERT_FALSE(wrong.has_value());
+    EXPECT_EQ(wrong.error().message,
+              "processing step/status mismatch: want tag/running, "
+              "have transcribe/running");
+
+    // Neither gate breach left a trace.
+    EXPECT_EQ(idx_.Upserts().size(), 2u);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, CompleteStepValidateFailureBlocksPersist) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    const std::string before = ReadFile(dir_ / (id + ".json"));
+
+    // apply poisons the state; validate (store.go:470-472) runs AFTER
+    // apply and BEFORE persist, so nothing reaches the disk or the
+    // index or the commit.
+    const auto r = store_->CompleteStep(
+        id, "transcribe",
+        [](domain::Note& n) { n.state = "bogus"; },
+        "transcribe " + id);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
+    EXPECT_EQ(r.error().message, "invalid state \"bogus\"");
+    EXPECT_EQ(ReadFile(dir_ / (id + ".json")), before);
+    EXPECT_EQ(idx_.Upserts().size(), 2u);  // create + claim only
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, CompleteStepFillsOnlyMissingEntryStamps) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+
+    const auto stepped = FakeNow() + std::chrono::seconds(5);
+    store_->SetClock([stepped] { return stepped; });
+
+    const auto done = store_->CompleteStep(
+        id, "transcribe",
+        [](domain::Note& n) {
+            // One entry WITH a stamp (keeps it), one ZERO stamp (gets
+            // filled with modified).
+            n.entries.push_back(
+                domain::Entry{1, FakeInstant(), "text", "kept"});
+            n.entries.push_back(
+                domain::Entry{2, {}, "transcript", "filled"});
+        },
+        "transcribe " + id);
+    ASSERT_TRUE(done.has_value())
+        << (done ? "" : done.error().message);
+    ASSERT_EQ(done->entries.size(), 2u);
+    EXPECT_EQ(done->entries[0].ts, FakeInstant())
+        << "a set stamp must survive";
+    EXPECT_EQ(done->entries[1].ts, stepped)
+        << "a zero stamp must be filled with modified";
+}
+
+TEST_F(StoreTest, FailStepWithNextRetryKeepsPendingTruncatesAndWakes) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+
+    // FailStep samples NO clock (store.go:483-513 never calls s.Now()).
+    int clock_calls = 0;
+    store_->SetClock([&clock_calls] {
+        ++clock_calls;
+        return FakeNow();
+    });
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    // A FRACTIONAL nextRetry: truncTime (store.go:495) floors it to
+    // whole seconds, and the note goes back to PENDING for retry.
+    const auto frac = FakeInstant() + std::chrono::hours(24);
+    const auto r = store_->FailStep(id, "transcribe", 2, frac,
+                                    "whisper died");
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_EQ(clock_calls, 0) << "FailStep must not sample the clock";
+    EXPECT_EQ(wakes, 1) << "FailStep FIRES the wake hook (store.go:502)";
+    EXPECT_EQ(r->processing.status,
+              std::string(domain::StatusPending));
+    EXPECT_EQ(r->processing.retry_count, 2);
+    EXPECT_EQ(r->processing.step, std::string(domain::StepTranscribe))
+        << "FailStep does not advance the step";
+    const auto expected_trunc = Clock::time_point(std::chrono::nanoseconds(
+        (kFakeEpochSec + 86400) * 1000000000LL));
+    ASSERT_TRUE(r->processing.next_retry_at.has_value());
+    EXPECT_EQ(*r->processing.next_retry_at, expected_trunc);
+    ASSERT_TRUE(r->processing.last_error.has_value());
+    EXPECT_EQ(*r->processing.last_error, "whisper died");
+
+    // Bookkeeping persists WITHOUT a commit (DESIGN.md 10: "Not
+    // committed: retry bookkeeping").
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+    EXPECT_EQ(idx_.Upserts().size(), 3u);
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"retry_count\": 2"), std::string::npos);
+    EXPECT_NE(file.find("\"last_error\": \"whisper died\""),
+              std::string::npos);
+    EXPECT_NE(file.find("\"next_retry_at\": \"2026-12-07T15:30:44Z\""),
+              std::string::npos)
+        << "the truncated stamp, fraction stripped";
+    EXPECT_EQ(file.find(".789"), std::string::npos);
+}
+
+TEST_F(StoreTest, FailStepWithoutNextRetryMarksFailedPermanently) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    int wakes = 0;
+    store_->SetWorkerWake([&wakes] { ++wakes; });
+
+    // Disengaged nextRetry: permanently FAILED (store.go:498-501), and
+    // the last_error is ENGAGED EVEN WHEN EMPTY (store.go:493-494 takes
+    // the address of the string unconditionally).
+    const auto r = store_->FailStep(id, "transcribe", 3, std::nullopt, "");
+    ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
+    EXPECT_EQ(r->processing.status, std::string(domain::StatusFailed));
+    EXPECT_FALSE(r->processing.next_retry_at.has_value());
+    EXPECT_EQ(r->processing.retry_count, 3);
+    ASSERT_TRUE(r->processing.last_error.has_value());
+    EXPECT_EQ(*r->processing.last_error, "");
+    EXPECT_EQ(wakes, 1);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+
+    const std::string file = ReadFile(dir_ / (id + ".json"));
+    EXPECT_NE(file.find("\"status\": \"failed\""), std::string::npos);
+    EXPECT_NE(file.find("\"last_error\": \"\""), std::string::npos);
+}
+
+TEST_F(StoreTest, FailStepGateMirrorsCompleteStepGate) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Same gate shape as CompleteStep (store.go:488-491): demanding
+    // step/running, reporting what it has, %s not %q.
+    const auto r = store_->FailStep(
+        id, "transcribe", 1, std::nullopt, "boom");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::StepMismatch);
+    EXPECT_EQ(r.error().message,
+              "processing step/status mismatch: want transcribe/running, "
+              "have transcribe/pending");
+    EXPECT_EQ(idx_.Upserts().size(), 1u);
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
+}
+
+TEST_F(StoreTest, CompleteStepTerminalAdvanceRestsAtNone) {
+    ASSERT_TRUE(store_->Init().has_value());
+    const auto seed = store_->Create(TextReq("seed"));
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // The text chain is tag -> embed -> NONE (the terminal rest state,
+    // note.go:114-122). Walk it to the end through the store: each
+    // completion needs a fresh claim, and the terminal advance rests at
+    // "none" FOREVER (NextStep finds no "none" in any chain and returns
+    // StepNone), so a completion at "none" stays at "none".
+    const auto c1 = store_->Claim(id);
+    ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error().message);
+    const auto s1 = store_->CompleteStep(
+        id, "tag", [](domain::Note&) {}, "tag " + id);
+    ASSERT_TRUE(s1.has_value()) << (s1 ? "" : s1.error().message);
+    EXPECT_EQ(s1->processing.step, std::string(domain::StepEmbed));
+    EXPECT_EQ(s1->processing.status,
+              std::string(domain::StatusPending));
+
+    const auto c2 = store_->Claim(id);
+    ASSERT_TRUE(c2.has_value()) << (c2 ? "" : c2.error().message);
+    const auto s2 = store_->CompleteStep(
+        id, "embed", [](domain::Note&) {}, "embed " + id);
+    ASSERT_TRUE(s2.has_value()) << (s2 ? "" : s2.error().message);
+    EXPECT_EQ(s2->processing.step, std::string(domain::StepNone));
+    EXPECT_EQ(s2->processing.status,
+              std::string(domain::StatusPending));
+
+    // Resting at the terminal step: claimable, completable, still none.
+    const auto c3 = store_->Claim(id);
+    ASSERT_TRUE(c3.has_value()) << (c3 ? "" : c3.error().message);
+    const auto s3 = store_->CompleteStep(
+        id, "none", [](domain::Note&) {}, "none " + id);
+    ASSERT_TRUE(s3.has_value()) << (s3 ? "" : s3.error().message);
+    EXPECT_EQ(s3->processing.step, std::string(domain::StepNone));
+    EXPECT_EQ(s3->processing.status,
+              std::string(domain::StatusPending));
+}
+
+TEST_F(StoreTest, ClaimRejectionQuotesFailedStatusToo) {
+    ASSERT_TRUE(store_->Init().has_value());
+    CreateRequest req;
+    req.source_kind = "audio";
+    req.audio = Bytes("payload");
+    req.audio_ext = "m4a";
+    const auto seed = store_->Create(req);
+    ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
+    const std::string id = seed->id;
+
+    // Drive the note to PERMANENTLY FAILED, then claim: the identical
+    // gate branch quotes the offending status, so the %q path must
+    // render "failed" exactly as it rendered "running".
+    const auto claimed = store_->Claim(id);
+    ASSERT_TRUE(claimed.has_value())
+        << (claimed ? "" : claimed.error().message);
+    const auto failed = store_->FailStep(
+        id, "transcribe", 1, std::nullopt, "dead");
+    ASSERT_TRUE(failed.has_value())
+        << (failed ? "" : failed.error().message);
+    ASSERT_EQ(failed->processing.status,
+              std::string(domain::StatusFailed));
+
+    const auto r = store_->Claim(id);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().kind, StoreErrorKind::StepMismatch);
+    EXPECT_EQ(r.error().message,
+              "processing step/status mismatch: claim needs pending, "
+              "status is \"failed\"");
+    // The rejected claim left no trace.
+    EXPECT_EQ(vcs_.Commits().size(), 1u);
 }
 
 }  // namespace
