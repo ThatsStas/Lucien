@@ -340,10 +340,14 @@ std::vector<std::string> RecordingIndex::Removals() const {
 
 // --- Store -------------------------------------------------------------------
 
-Store::Store(std::filesystem::path dir, Vcs& vcs, Index& idx)
+Store::Store(std::filesystem::path dir, Vcs& vcs, Index& idx,
+             std::shared_ptr<log::Logger> logger)
     : dir_(std::move(dir)),
       vcs_(vcs),
       idx_(idx),
+      // store.go:62-65: nil -> slog.Default(); the C++ mirror resolves
+      // nullptr to the spdlog-backed default eagerly (it is a singleton).
+      log_(logger ? std::move(logger) : log::Default()),
       clock_(Clock::now),
       monotonic_(entropy_source_, 0) {}
 
@@ -960,11 +964,13 @@ std::expected<domain::Note, StoreError> Store::Claim(const std::string& id) {
     n->processing.status = std::string(domain::StatusRunning);
     // The claim RIDES ALONG into the next content commit: persist with
     // commit=false and wake=false (store.go:438). No clock sample: the
-    // modified stamp does not move. The Go "note claimed" log line is
-    // deferred with the logging slice.
+    // modified stamp does not move.
     if (auto pm = persist(*n, {}, "", false, false); !pm) {
         return std::unexpected(pm.error());
     }
+    log_->Log(log::Level::Info,
+              "note claimed id=" + n->id +
+                  " step=" + n->processing.step);
     return *n;
 }
 
@@ -1053,10 +1059,26 @@ std::expected<domain::Note, StoreError> Store::FailStep(
     }
     // Bookkeeping persists WITHOUT a commit but WITH a wake
     // (store.go:502): the worker re-arms for the retry. No clock
-    // sample. The Go Info/Warn log lines are deferred with the logging
-    // slice.
+    // sample. The Go log lines follow the persist (store.go:505-511);
+    // note the attribute RENAMES attempt to attempts in the permanent
+    // branch — mirrored verbatim.
     if (auto pm = persist(*n, {}, "", false, true); !pm) {
         return std::unexpected(pm.error());
+    }
+    if (n->processing.status == domain::StatusPending) {
+        log_->Log(log::Level::Info,
+                  "step failed, retry scheduled id=" + n->id +
+                      " step=" + step +
+                      " attempt=" + std::to_string(retry_count) +
+                      " next_retry_at=" +
+                      FormatTimestamp(*n->processing.next_retry_at) +
+                      " err=" + *n->processing.last_error);
+    } else {
+        log_->Log(log::Level::Warn,
+                  "step failed permanently id=" + n->id +
+                      " step=" + step +
+                      " attempts=" + std::to_string(retry_count) +
+                      " err=" + *n->processing.last_error);
     }
     return *n;
 }
@@ -1192,12 +1214,13 @@ std::expected<domain::Note, StoreError> Store::ResetToPending(
         return *n;
     }
     n->processing.status = std::string(domain::StatusPending);
-    // Bookkeeping only: no clock sample, no commit, no wake. The Go
-    // "note re-armed after boot" log line is deferred with the logging
-    // slice.
+    // Bookkeeping only: no clock sample, no commit, no wake.
     if (auto pm = persist(*n, {}, "", false, false); !pm) {
         return std::unexpected(pm.error());
     }
+    log_->Log(log::Level::Info,
+              "note re-armed after boot id=" + n->id +
+                  " step=" + n->processing.step);
     return *n;
 }
 
@@ -1310,9 +1333,8 @@ std::expected<void, StoreError> Store::persist(
     const domain::Note& n, const std::vector<std::string>& paths,
     const std::string& msg, bool commit, bool wake) {
     // DESIGN.md 2 order: atomic file write, index, commit, worker wake
-    // (store.go:664-686). The Go "note committed" log line is deferred
-    // with the git executor (store.h discloses): with NullVcs it would
-    // claim a commit that never ran.
+    // (store.go:664-686). The "note committed" log line fires inside
+    // the commit block below, after CommitPaths succeeds (store.go:680).
     const std::string data = SerializeNote(n);
     const std::span<const std::byte> bytes(
         reinterpret_cast<const std::byte*>(data.data()), data.size());
@@ -1327,6 +1349,11 @@ std::expected<void, StoreError> Store::persist(
         if (auto c = vcs_.CommitPaths(paths, msg); !c) {
             return std::unexpected(c.error());
         }
+        // store.go:680: the line fires ONLY on a successful commit —
+        // Delete and DeleteBuffers commit via the VCS directly,
+        // bypassing persist, and stay silent by design.
+        log_->Log(log::Level::Info,
+                  "note committed id=" + n.id + " commit=" + msg);
     }
     if (wake && on_mutation_) {
         on_mutation_();

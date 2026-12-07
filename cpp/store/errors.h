@@ -25,7 +25,12 @@ enum class StoreErrorKind {
     EntryNotFound,        // ErrEntryNotFound
     StepMismatch,         // ErrStepMismatch
     UnsupportedAudio,     // ErrUnsupportedAudio "unsupported audio format"
-    Io,                   // filesystem failure, errno reason flattened
+    // Filesystem failure, errno reason flattened. ALSO worn by the git
+    // executor's process failures (git.cc): the taxonomy has no
+    // process-failure kind, and Io maps to a server error, which is
+    // the right HTTP outcome for a repo that cannot commit. The
+    // message is an assembled "git <args>: ..." text, not an errno.
+    Io,
 };
 
 struct StoreError {

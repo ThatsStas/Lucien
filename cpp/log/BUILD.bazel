@@ -1,0 +1,15 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# The logging seam (counterpart of log/slog injection in the Go
+# backend): an abstract Logger plus the spdlog-backed default. See
+# log.h for the message-format ruling.
+
+cc_library(
+    name = "log",
+    srcs = ["log.cc"],
+    hdrs = ["log.h"],
+    deps = [
+        "@spdlog//:spdlog",
+    ],
+    visibility = ["//visibility:public"],
+)

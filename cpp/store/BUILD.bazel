@@ -67,6 +67,7 @@ cc_library(
         ":errors",
         ":writer",
         "//domain:domain",
+        "//log:log",
         "//ulid:ulid",
     ],
     visibility = ["//visibility:public"],
@@ -100,6 +101,35 @@ cc_test(
         ":store",
         "//domain:domain",
         "//ulid:ulid",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# --- Slice 2.8: git executor + logging ---------------------------------------
+
+# The production VCS (git.go counterpart): forks "git -C <dir>" per
+# call, captures combined output, and carries the service identity so
+# commits stay deterministic without a global git config. The Vcs seam
+# lives in store.h, so :git depends on :store (one-way).
+cc_library(
+    name = "git",
+    srcs = ["git.cc"],
+    hdrs = ["git.h"],
+    deps = [
+        ":store",
+        "//log:log",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "git_test",
+    srcs = ["git_test.cc"],
+    deps = [
+        ":git",
+        ":store",
+        "//domain:domain",
+        "//log:log",
         "@googletest//:gtest_main",
     ],
 )

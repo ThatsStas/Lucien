@@ -14,11 +14,10 @@
 // trash move; retention GC is phase 4); slice 2.6 added the worker
 // transitions (Claim/CompleteStep/FailStep); slice 2.7 added the buffer
 // helpers (AudioBuffers/ReadBuffer/DeleteBuffers), ResetToPending and
-// SupportedAudioExt. Later phase-2 slices land the git executor +
-// logging.
-// LOGGING IS DEFERRED with the git executor: with NullVcs the Go "note
-// committed" log line would claim a commit that never ran, so the line
-// lands when commits become real.
+// SupportedAudioExt. Slice 2.8 landed the git executor (cpp/store/git)
+// and the LOGGING: the deferred Go log lines ("note committed", "note
+// claimed", "step failed ...", "note re-armed after boot") fire through
+// the log::Logger seam injected here (nullptr -> log::Default()).
 //
 // Carried disclosures: the Read gate uses the STRICT ulid::Parse (recorded
 // in ulid.h and the plan); IO error text is the flattened errno reason
@@ -40,6 +39,7 @@
 #include <vector>
 
 #include "domain/note.h"
+#include "log/log.h"
 #include "store/errors.h"
 #include "ulid/ulid.h"
 
@@ -48,8 +48,8 @@ namespace lucien::store {
 using Clock = std::chrono::system_clock;
 
 // VCS abstracts versioning of the notes directory (store.go:35-38).
-// RecordingVcs records calls; Git is the production implementation (a
-// later phase-2 slice).
+// RecordingVcs records calls; Git (git.h) is the production
+// implementation.
 class Vcs {
   public:
     virtual ~Vcs() = default;
@@ -157,7 +157,10 @@ bool SupportedAudioExt(std::string_view ext);
 
 class Store {
   public:
-    Store(std::filesystem::path dir, Vcs& vcs, Index& idx);
+    // logger nullptr -> log::Default() (store.go:62-65's nil ->
+    // slog.Default()). Call before concurrent use, like the setters.
+    Store(std::filesystem::path dir, Vcs& vcs, Index& idx,
+          std::shared_ptr<log::Logger> logger = nullptr);
 
     // Setters mirror store.go:77-81. Call before concurrent use. The
     // clock and the wake hook run UNDER the store mutex (Create holds it
@@ -212,8 +215,8 @@ class Store {
     // PENDING note to running and persists WITHOUT commit or wake
     // (DESIGN.md 10: claims ride along into the next content commit);
     // only a pending note can be claimed, which serializes claims per
-    // note. The Go "note claimed" log line is deferred with the logging
-    // slice.
+    // note. The "note claimed" log line fires after a successful
+    // persist (store.go:441).
     std::expected<domain::Note, StoreError> Claim(const std::string& id);
 
     // CompleteStep applies the step's content changes via `apply`,
@@ -232,8 +235,8 @@ class Store {
     // engaged keeps the note pending for retry; disengaged marks it
     // permanently failed. The worker owns the backoff computation; the
     // store just persists what it is told. Unlike Claim, FailStep FIRES
-    // the worker wake hook (store.go:502). The Go Info/Warn log lines
-    // are deferred with the logging slice.
+    // the worker wake hook (store.go:502). The Info/Warn log lines fire
+    // after a successful persist (store.go:505-511).
     std::expected<domain::Note, StoreError> FailStep(
         const std::string& id, const std::string& step, int retry_count,
         std::optional<Clock::time_point> next_retry,
@@ -269,8 +272,8 @@ class Store {
     // Boot recovery (DESIGN.md 6 rule 3; store.go:605): flips a claimed
     // (running) note back to pending. Bookkeeping only: modified is
     // untouched, nothing commits, no wake, no clock sample. A no-op for
-    // notes in any other status. The Go "note re-armed after boot" log
-    // line is deferred with the logging slice.
+    // notes in any other status. The "note re-armed after boot" log
+    // line fires after a successful persist (store.go:617).
     std::expected<domain::Note, StoreError> ResetToPending(
         const std::string& id);
 
@@ -304,6 +307,7 @@ class Store {
     std::filesystem::path dir_;
     Vcs& vcs_;
     Index& idx_;
+    std::shared_ptr<log::Logger> log_;
     std::function<Clock::time_point()> clock_;
     std::function<void()> on_mutation_;
     // Declaration order matters: the entropy source outlives the

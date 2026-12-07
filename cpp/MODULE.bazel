@@ -24,5 +24,10 @@ bazel_dep(name = "tomlplusplus", version = "3.4.0.bcr.1")
 # nlohmann cannot emit); nlohmann plays the reader role only.
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
 
+# Structured logging (plan section 2 stack). The store and the git
+# executor log through the log::Logger seam (cpp/log); spdlog backs the
+# default stderr logger. Pinned from the BCR on 2026-12-07.
+bazel_dep(name = "spdlog", version = "1.17.0")
+
 # Bazel 9 removed the native cc rules; every BUILD file loads them from here.
 bazel_dep(name = "rules_cc", version = "0.2.29")

@@ -2658,8 +2658,8 @@ TEST_F(StoreTest, ResetToPendingFlipsRunningBackWithoutSideEffects) {
     EXPECT_EQ(vcs_.Commits().size(), 1u);  // no commit
     EXPECT_EQ(idx_.Upserts().size(), 3u);  // create + claim + reset
 
-    // The Go "note re-armed after boot" log line is deferred with the
-    // logging slice, same ruling as the others.
+    // The Go "note re-armed after boot" log line fired through the
+    // store logger since the logging slice; git_test.cc pins it.
 }
 
 TEST_F(StoreTest, ResetToPendingIsANoOpForAnyOtherStatus) {
