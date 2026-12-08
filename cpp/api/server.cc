@@ -1,18 +1,21 @@
 // The HTTP layer (DESIGN.md 5), counterpart of internal/api/server.go.
-// Slice 4.1 lands the chassis: the envelope, the auth gate, the
-// access log, the health route and the 404 shapes. The route table
-// grows slice by slice (4.2-4.5); the dispatch default below is
-// server.go:78-79's arm until then.
+// Slice 4.1 landed the chassis (envelope, auth gate, access log, health,
+// 404 shapes); slice 4.2 adds the read routes (GET /v1/notes with the
+// full query-parameter surface, GET /v1/tags, GET /v1/notes/:id, the
+// storeErr mapper). The remaining arms grow slices 4.3-4.5; the
+// dispatch default is server.go:78-79's arm until then.
 
 #include "api/server.h"
 
 #include <httplib.h>
-#include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,12 +24,13 @@
 #include <utility>
 #include <vector>
 
+#include "api/json.h"
+#include "domain/note.h"
+#include "store/codec.h"
 #include "third_party/sha256/sha256.h"
 
 namespace lucien::api {
 namespace {
-
-using json = nlohmann::ordered_json;  // insertion order = Go struct order
 
 // The per-request reason carrier. Go's responseMeta rides the
 // statusWriter (server.go:94-120); httplib offers the type-erased
@@ -62,21 +66,23 @@ void EmitAccess(const std::shared_ptr<log::Logger>& logger,
 }
 
 // server.go:749-758's jsonOut: Content-Type application/json, the
-// compact encoding, and Go's Encoder.Encode trailing newline.
-// nlohmann's dump() neither HTML-escapes nor spaces: that is
-// SetEscapeHTML(false) parity.
-void JsonOut(httplib::Response& res, int status, const json& v) {
+// compact body, and Go's Encoder.Encode trailing newline. The body is
+// pre-serialized by the api/json emitters: nlohmann plays the PARSING
+// role only (the stack ruling), and no nlohmann dump reproduces Go's
+// escape rules anyway (U+2028/U+2029 stay raw there; Go escapes them
+// even without the HTML set).
+void JsonOut(httplib::Response& res, int status, std::string_view body) {
     res.status = status;
-    res.set_content(v.dump() + "\n", "application/json");
+    res.set_content(std::string(body) + "\n", "application/json");
 }
 
 // server.go:760-764's jsonErr: the {"error": msg} envelope, and the
 // reason rides the per-request slot so the access line can state it.
-void JsonErr(httplib::Response& res, int status, const std::string& msg) {
+void JsonErr(httplib::Response& res, int status, std::string_view msg) {
     if (auto pp = res.user_data.get<ReasonSlot*>("lucien_reason")) {
-        (*pp)->reason = msg;
+        (*pp)->reason = std::string(msg);
     }
-    JsonOut(res, status, json{{"error", msg}});
+    JsonOut(res, status, ErrorEnvelope(msg));
 }
 
 // subtle.ConstantTimeCompare's counterpart (server.go:189): XOR
@@ -157,6 +163,399 @@ std::string AuthReason(const std::vector<config::Client>& clients,
     }
     *client_out = MatchClient(clients, h.substr(prefix.size()));
     return client_out->empty() ? "unknown_token" : "";
+}
+
+// ---- slice 4.2: the read routes --------------------------------------------
+
+// Go's time.ParseDuration replica (go1.27 time/format.go:1634-1731,
+// probe-verified), translated operation-for-operation in INTEGER
+// arithmetic: uint64 accumulation; leadingInt's two-stage overflow
+// checks cap the integer part at exactly 2^63 (so 292-year nanosecond
+// durations are legal); leadingFraction's sticky overflow freezes the
+// accumulator and the scale while still consuming digits; the unit is
+// the MAXIMAL run of non-digit, non-dot characters, looked up whole
+// (ns/us/µs/μs/ms/s/m/h); per-term v > 2^63/unit and cumulative
+// d > 2^63 checks; the final gate is asymmetric (a positive result
+// must fit 2^63-1, a negative one wraps and admits MinInt64). Decimal
+// magnitudes are legal ("1.5h"); unknown units ("7x") answer nullopt.
+std::optional<std::chrono::nanoseconds> ParseDurationGo(std::string_view s) {
+    constexpr uint64_t k2p63 = uint64_t{1} << 63;
+    constexpr uint64_t k2p63_over_10 = k2p63 / 10;
+    constexpr uint64_t kMaxPositive = k2p63 - 1;
+
+    bool neg = false;
+    if (!s.empty() && (s.front() == '-' || s.front() == '+')) {
+        neg = s.front() == '-';
+        s.remove_prefix(1);
+    }
+    if (s == "0") {
+        return std::chrono::nanoseconds(0);
+    }
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    uint64_t d = 0;
+    while (!s.empty()) {
+        // Go: the next character must be [0-9.].
+        if (!(s.front() == '.' || (s.front() >= '0' && s.front() <= '9'))) {
+            return std::nullopt;
+        }
+        // leadingInt: consume [0-9]*, rejecting anything above 2^63.
+        const std::size_t pre_len = s.size();
+        uint64_t v = 0;
+        while (!s.empty() && s.front() >= '0' && s.front() <= '9') {
+            if (v > k2p63_over_10) {
+                return std::nullopt;
+            }
+            v = v * 10 + static_cast<uint64_t>(s.front() - '0');
+            if (v > k2p63) {
+                return std::nullopt;
+            }
+            s.remove_prefix(1);
+        }
+        const bool pre = pre_len != s.size();
+
+        // leadingFraction: consume "."[0-9]*. On overflow Go freezes
+        // the accumulator and the scale but keeps consuming digits.
+        uint64_t f = 0;
+        double scale = 1.0;
+        bool post = false;
+        if (!s.empty() && s.front() == '.') {
+            s.remove_prefix(1);
+            const std::size_t frac_len = s.size();
+            bool frozen = false;
+            while (!s.empty() && s.front() >= '0' && s.front() <= '9') {
+                if (frozen) {
+                    // Sticky overflow: consume, accumulate nothing.
+                } else if (f > (k2p63 - 1) / 10) {
+                    frozen = true;
+                } else {
+                    const uint64_t y =
+                        f * 10 + static_cast<uint64_t>(s.front() - '0');
+                    if (y > k2p63) {
+                        frozen = true;
+                    } else {
+                        f = y;
+                        scale *= 10.0;
+                    }
+                }
+                s.remove_prefix(1);
+            }
+            post = frac_len != s.size();
+        }
+        if (!pre && !post) {
+            // No digits at all (e.g. ".s" or "-.s").
+            return std::nullopt;
+        }
+
+        // Unit: the maximal run of characters that are neither digits
+        // nor '.', looked up as a whole.
+        std::size_t run = 0;
+        while (run < s.size() && s[run] != '.' &&
+               !(s[run] >= '0' && s[run] <= '9')) {
+            ++run;
+        }
+        if (run == 0) {
+            return std::nullopt;  // missing unit
+        }
+        const std::string_view u = s.substr(0, run);
+        s.remove_prefix(run);
+        uint64_t unit = 0;
+        if (u == "ns") {
+            unit = 1;
+        } else if (u == "us") {
+            unit = 1000;
+        } else if (u == "\xc2\xb5s") {  // U+00B5 MICRO SIGN
+            unit = 1000;
+        } else if (u == "\xce\xbcs") {  // U+03BC GREEK SMALL LETTER MU
+            unit = 1000;
+        } else if (u == "ms") {
+            unit = 1000000;
+        } else if (u == "s") {
+            unit = 1000000000;
+        } else if (u == "m") {
+            unit = 60000000000;
+        } else if (u == "h") {
+            unit = 3600000000000;
+        } else {
+            return std::nullopt;  // unknown unit
+        }
+
+        if (v > k2p63 / unit) {
+            return std::nullopt;
+        }
+        v *= unit;
+        if (f > 0) {
+            // Go: v += uint64(float64(f) * (float64(unit) / scale)).
+            // Identical IEEE-754 double operations in the same order,
+            // so the summand is bit-identical; f/scale < 1 keeps the
+            // product near unit (at most 3.6e12), far inside uint64.
+            v += static_cast<uint64_t>(static_cast<double>(f) *
+                                       (static_cast<double>(unit) / scale));
+            if (v > k2p63) {
+                return std::nullopt;
+            }
+        }
+        d += v;
+        if (d > k2p63) {
+            return std::nullopt;
+        }
+    }
+    if (neg) {
+        // gc's -Duration(d) is a modular negation: d == 2^63 yields
+        // MinInt64 (probe: "-9223372036854775808ns" is valid).
+        return std::chrono::nanoseconds(static_cast<int64_t>(uint64_t{0} - d));
+    }
+    if (d > kMaxPositive) {
+        return std::nullopt;
+    }
+    return std::chrono::nanoseconds(static_cast<int64_t>(d));
+}
+
+// Go's strconv.Atoi replica: from_chars parses the OPTIONAL SIGN
+// ITSELF and rejects a doubled sign ("--1", "++1", "+-1" are all
+// invalid syntax in Go, probe-verified), so the ORIGINAL string goes
+// to from_chars with no manual sign stripping. Out-of-range inputs
+// answer out_of_range, matching Go's range error.
+bool AtoiGo(std::string_view s, long long* out) {
+    if (s.empty()) {
+        return false;
+    }
+    long long v = 0;
+    const char* first = s.data();
+    const char* last = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(first, last, v);
+    if (ec != std::errc{} || ptr != last) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+// server.go:724-733's parseAge: day suffixes ("7d") take an integer
+// path rejecting negatives; everything else is a Go duration. Go's
+// index cutoff is fmtTime(Now.Add(-age)) and both clocks are whole
+// seconds, so the cutoff equals Now - ceil(age): floor(T - x) =
+// T - ceil(x) for whole-second T. Rounding UP (never truncating)
+// reproduces Go for every positive and negative duration; whole-
+// second ages are untouched, and the index's "> 0" disable guard
+// keeps its meaning (ceil maps (-1s, 0] to 0, matching Go's
+// non-positive skip).
+std::optional<std::chrono::seconds> ParseAge(std::string_view v) {
+    if (v.ends_with("d")) {
+        long long n = 0;
+        if (!AtoiGo(v.substr(0, v.size() - 1), &n) || n < 0) {
+            return std::nullopt;
+        }
+        return std::chrono::seconds(n) * 86400;
+    }
+    const auto d = ParseDurationGo(v);
+    if (!d) {
+        return std::nullopt;
+    }
+    return std::chrono::ceil<std::chrono::seconds>(*d);
+}
+
+// server.go:735-747's parseBool: "" skips the filter, true/false set
+// it, anything else is invalid.
+enum class BoolParse { Absent, True, False, Invalid };
+
+BoolParse ParseBool(std::string_view v) {
+    if (v.empty()) {
+        return BoolParse::Absent;
+    }
+    if (v == "true") {
+        return BoolParse::True;
+    }
+    if (v == "false") {
+        return BoolParse::False;
+    }
+    return BoolParse::Invalid;
+}
+
+// Go's q.Get: the FIRST value of a key (absent reads as ""). httplib's
+// Params is an insertion-ordered multimap, so "first" is query order.
+std::string FirstParam(const httplib::Params& params, std::string_view key) {
+    const auto it = params.find(std::string(key));
+    return it == params.end() ? std::string() : it->second;
+}
+
+// server.go:546-562's storeErr: the sentinel map. Go's default arm maps
+// EVERYTHING ELSE to 400 with the error text (comment aspirational, code
+// is law); the C++ kinds mirror the sentinels one-for-one.
+void StoreErr(httplib::Response& res,
+              const std::shared_ptr<log::Logger>& logger,
+              const store::StoreError& err) {
+    switch (err.kind) {
+        case store::StoreErrorKind::NotFound:
+            JsonErr(res, 404, "note not found");
+            break;
+        case store::StoreErrorKind::Corrupt:
+            logger->Log(log::Level::Error,
+                        "corrupt note file err=" + err.message);
+            JsonErr(res, 500, "note file corrupt");
+            break;
+        case store::StoreErrorKind::PendingTranscription:
+            JsonErr(res, 409, "transcription in flight; retry after it lands");
+            break;
+        case store::StoreErrorKind::EntryNotFound:
+            JsonErr(res, 400, err.message);
+            break;
+        case store::StoreErrorKind::UnsupportedAudio:
+            JsonErr(res, 415, err.message);
+            break;
+        default:
+            JsonErr(res, 400, err.message);
+            break;
+    }
+}
+
+// server.go:300-382's handleList: every query parameter of DESIGN.md
+// 5.4, validated in Go's order, then the index query. modified_since
+// rides the codec's canonical RFC3339 parser, which is STRICTER than
+// Go's time.Parse(RFC3339) on two exotica (comma fractions, +24:00
+// zones): disclosed in the plan's 4.2 paragraph.
+void HandleList(const httplib::Request& req, httplib::Response& res,
+                index::Index& idx, store::Store& store,
+                const std::shared_ptr<log::Logger>& logger) {
+    index::Filters f;
+    f.now = store.Now();
+    // state: repeated param, OR-combined; each value must be valid.
+    for (const auto& kv : req.params) {
+        if (kv.first != "state") {
+            continue;
+        }
+        if (!domain::IsValidState(kv.second)) {
+            JsonErr(res, 400, "invalid state " + kv.second);
+            return;
+        }
+        f.states.push_back(kv.second);
+    }
+    // tag: repeated param, AND-combined; no validation (the index
+    // matches literally).
+    for (const auto& kv : req.params) {
+        if (kv.first == "tag") {
+            f.tags.push_back(kv.second);
+        }
+    }
+    f.q = FirstParam(req.params, "q");
+    const std::string min_age = FirstParam(req.params, "min_age");
+    if (!min_age.empty()) {
+        const auto d = ParseAge(min_age);
+        if (!d) {
+            JsonErr(res, 400, "invalid min_age " + min_age);
+            return;
+        }
+        f.min_age = *d;
+    }
+    const std::string max_age = FirstParam(req.params, "max_age");
+    if (!max_age.empty()) {
+        const auto d = ParseAge(max_age);
+        if (!d) {
+            JsonErr(res, 400, "invalid max_age " + max_age);
+            return;
+        }
+        f.max_age = *d;
+    }
+    const std::string modified_since =
+        FirstParam(req.params, "modified_since");
+    if (!modified_since.empty()) {
+        const auto t = store::ParseTimestamp(modified_since);
+        if (!t) {
+            JsonErr(res, 400, "invalid modified_since " + modified_since);
+            return;
+        }
+        f.modified_since = *t;
+    }
+    switch (ParseBool(FirstParam(req.params, "remind_due"))) {
+        case BoolParse::Absent:
+            break;
+        case BoolParse::True:
+            f.remind_due = true;
+            break;
+        case BoolParse::False:
+            f.remind_due = false;
+            break;
+        case BoolParse::Invalid:
+            JsonErr(res, 400, "invalid remind_due");
+            return;
+    }
+    switch (ParseBool(FirstParam(req.params, "defer_due"))) {
+        case BoolParse::Absent:
+            break;
+        case BoolParse::True:
+            f.defer_due = true;
+            break;
+        case BoolParse::False:
+            f.defer_due = false;
+            break;
+        case BoolParse::Invalid:
+            JsonErr(res, 400, "invalid defer_due");
+            return;
+    }
+    const std::string proc = FirstParam(req.params, "processing_status");
+    if (!proc.empty()) {
+        if (proc != "pending" && proc != "running" && proc != "failed") {
+            JsonErr(res, 400, "invalid processing_status " + proc);
+            return;
+        }
+        f.processing_status = proc;
+    }
+    const std::string limit_s = FirstParam(req.params, "limit");
+    if (!limit_s.empty()) {
+        long long n = 0;
+        if (!AtoiGo(limit_s, &n) || n < 0) {
+            JsonErr(res, 400, "invalid limit");
+            return;
+        }
+        // The index clamps >1000 to 1000; saturating here keeps the
+        // int cast in-domain with the same observable result.
+        f.limit = static_cast<int>(std::clamp<long long>(n, 0, 1000));
+    }
+    const std::string offset_s = FirstParam(req.params, "offset");
+    if (!offset_s.empty()) {
+        long long n = 0;
+        if (!AtoiGo(offset_s, &n) || n < 0) {
+            JsonErr(res, 400, "invalid offset");
+            return;
+        }
+        // A past-the-max offset selects nothing either way.
+        f.offset = static_cast<int>(
+            std::clamp<long long>(n, 0, std::numeric_limits<int>::max()));
+    }
+    auto result = idx.Query(f);
+    if (!result) {
+        logger->Log(log::Level::Error,
+                    "list query err=" + result.error().message);
+        JsonErr(res, 500, "query failed");
+        return;
+    }
+    JsonOut(res, 200, SerializeListResult(*result));
+}
+
+// server.go:388-396's handleTags: pure index read.
+void HandleTags(httplib::Response& res, index::Index& idx,
+                const std::shared_ptr<log::Logger>& logger) {
+    auto tags = idx.Tags();
+    if (!tags) {
+        logger->Log(log::Level::Error,
+                    "tags query err=" + tags.error().message);
+        JsonErr(res, 500, "tags query failed");
+        return;
+    }
+    JsonOut(res, 200, SerializeTags(*tags));
+}
+
+// server.go:398-405's handleGet: truth comes from the file.
+void HandleGet(const std::string& id, httplib::Response& res,
+               store::Store& store,
+               const std::shared_ptr<log::Logger>& logger) {
+    auto note = store.Read(id);
+    if (!note) {
+        StoreErr(res, logger, note.error());
+        return;
+    }
+    JsonOut(res, 200, SerializeNoteCompact(*note));
 }
 
 }  // namespace
@@ -255,13 +654,44 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
     svr->Get("/v1/health",
              WithAccessLog([](const httplib::Request&,
                               httplib::Response& res) {
-                 JsonOut(res, 200, json{{"status", "ok"}});
+                 JsonOut(res, 200, R"({"status":"ok"})");
              }));
 
     // server.go:78-79's default arm: unknown /v1/ routes answer the
-    // JSON 404. Slices 4.2-4.5 grow this into the route table.
+    // JSON 404. Slices 4.3-4.5 grow the dispatch into the remaining
+    // arms (create, append, patch, delete, reindex).
     const auto dispatch_default =
         [](const httplib::Request&, httplib::Response& res) {
+            JsonErr(res, 404, "not found");
+        };
+
+    // server.go:60-82's dispatch: the method+path arms, grown slice by
+    // slice (4.2 lands the read routes). Dispatch stays UNIFORM — one
+    // handler per method tier — so matched_route stays the tier pattern
+    // for the auth gate, which keys on it literally.
+    store::Store* const store_p = impl_->store;
+    index::Index* const idx_p = impl_->idx;
+    const auto Dispatch =
+        [logger, store_p, idx_p](const httplib::Request& req,
+                                 httplib::Response& res) {
+            if (req.method == "GET") {
+                if (req.path == "/v1/notes") {
+                    HandleList(req, res, *idx_p, *store_p, logger);
+                    return;
+                }
+                if (req.path == "/v1/tags") {
+                    HandleTags(res, *idx_p, logger);
+                    return;
+                }
+                // server.go:70-71: HasPrefix "/v1/notes/" -> the id is
+                // the suffix (empty suffix included: the store answers
+                // NotFound, and traversal ids die on the store's
+                // ULID validation exactly as Go's tree dies on them).
+                if (req.path.rfind("/v1/notes/", 0) == 0) {
+                    HandleGet(req.path.substr(10), res, *store_p, logger);
+                    return;
+                }
+            }
             JsonErr(res, 404, "not found");
         };
 
@@ -283,7 +713,7 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
     // forfeit the header's byte-identity with upstream.) Unpinned
     // corner: Go's mux 301-redirects "/v1" to "/v1/"; httplib answers
     // the JSON 404 instead.
-    auto authed = WithAccessLog(dispatch_default);
+    auto authed = WithAccessLog(Dispatch);
     svr->Get(R"(/v1/[\s\S]*)", authed);
     svr->Post(R"(/v1/[\s\S]*)", authed);
     svr->Put(R"(/v1/[\s\S]*)", authed);

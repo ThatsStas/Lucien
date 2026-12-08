@@ -2,9 +2,11 @@
 // logging story — auth rejections (WARN with the failure-mode reason,
 // never the credential), auth acceptance (the client named at debug),
 // the one-access-line-per-request rule, and the JSON envelope shapes
-// (compact, Go's trailing newline, application/json). The route-
-// dependent probes (list/create/patch outcomes) ride slices 4.2-4.5 and
-// extend this suite.
+// (compact, Go's trailing newline, application/json) — PLUS the slice
+// 4.2 read routes: the notes list with its full query-parameter parsing,
+// the tags endpoint, the note-get round trip, the storeErr arms and the
+// wire-byte escaping parity. The create/mutation probes ride slices
+// 4.3-4.5 and extend this suite.
 //
 // Harness: a REAL httplib server on an ephemeral loopback port (the Go
 // suite's httptest.NewServer counterpart), real Store+Index in a temp
@@ -17,8 +19,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -29,10 +34,12 @@
 #include <vector>
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include "config/config.h"
 #include "index/index.h"
 #include "log/log.h"
+#include "store/codec.h"
 #include "store/store.h"
 #include "third_party/sha256/sha256.h"
 
@@ -203,6 +210,26 @@ class ApiTest : public ::testing::Test {
 
     std::string Authed() const { return "Bearer " + kToken; }
 
+    // Creates a note THROUGH THE STORE (the Go system suite's createText
+    // counterpart minus the HTTP layer): the read-route tests enter
+    // through the store directly, the create route lands in 4.3.
+    std::string CreateNote(std::string text, std::vector<domain::Tag> tags = {},
+                           std::string state = "") {
+        // Default-construct + assign (the store tests' pattern): the
+        // aggregate's optional fields carry no default member
+        // initializers, and -Werror's missing-field-initializers would
+        // promote a partial designated initializer to an error.
+        store::CreateRequest req;
+        req.source_kind = "text";
+        req.text = std::move(text);
+        req.tags = std::move(tags);
+        req.state = std::move(state);
+        auto created = store_->Create(req);
+        EXPECT_TRUE(created.has_value())
+            << (created ? "" : created.error().message);
+        return created ? created->id : std::string();
+    }
+
     fs::path dir_;
     static inline int next_tag_ = 0;
     store::RecordingVcs vcs_;
@@ -270,14 +297,12 @@ TEST_F(ApiTest, AuthRejectionsWarnWithReason) {
 }
 
 // TestAuthSuccessNamesClientAtDebug (api_test.go:215-227): at debug
-// level an accepted request records WHICH client authenticated. The Go
-// probe expects 200 from the list route; slice 4.1 lands no routes
-// yet, so the probe asserts auth PASSED (not 401) — 4.2 tightens it to
-// 200 when the list route exists.
+// level an accepted request records WHICH client authenticated. The
+// list route (4.2) answers 200, so the probe asserts the full outcome.
 TEST_F(ApiTest, AuthAcceptedNamesClientAtDebug) {
     logger_->SetMinLevel(log::Level::Debug);
     auto r = Req("GET", "/v1/notes", "", "", Authed());
-    EXPECT_NE(r.status, 401);
+    EXPECT_EQ(r.status, 200) << r.body;
     auto lines = logger_->LinesContaining("auth accepted");
     ASSERT_EQ(lines.size(), 1u) << logger_->Dump();
     EXPECT_NE(lines[0].find("client=phone"), std::string::npos)
@@ -395,6 +420,426 @@ TEST_F(ApiTest, AccessLogHiddenAtDefaultLevel) {
     Req("GET", "/v1/health");
     Req("GET", "/v1/notes", "", "", Authed());
     EXPECT_TRUE(logger_->LinesContaining("http request").empty())
+        << logger_->Dump();
+}
+
+// --- slice 4.2: the read routes -----------------------------------------------
+
+// Parses a list body's "total"; -1 when absent, unparseable or not a
+// number (the probes assert the full shape separately). Hardened so a
+// wrong-shaped body can never throw inside the probe.
+int ListTotal(const std::string& body) {
+    const auto obj = nlohmann::ordered_json::parse(body, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object() || !obj.contains("total") ||
+        !obj["total"].is_number_integer()) {
+        return -1;
+    }
+    return obj["total"].get<int>();
+}
+
+// GET /v1/notes happy path: the ListResult envelope (index.go:238-241),
+// compact with Go's trailing newline, Summary keys in Go struct order
+// (index.go:221-229).
+TEST_F(ApiTest, ListHappyPathAndEnvelope) {
+    const auto a = CreateNote("buy milk");
+    const auto b = CreateNote("fix kernel panic", {domain::Tag{"work", "agent"}});
+    auto r = Req("GET", "/v1/notes", "", "", Authed());
+    // FATAL status guard: a wrong-status body must never reach the dig
+    // below (nlohmann's operator[] and .get<> abort or throw on missing
+    // keys and null values, killing the whole binary).
+    ASSERT_EQ(r.status, 200) << r.body;
+    EXPECT_EQ(r.content_type, "application/json");
+    ASSERT_FALSE(r.body.empty());
+    // Compact: exactly one newline, the trailing one.
+    EXPECT_EQ(r.body.find('\n'), r.body.size() - 1) << r.body;
+    EXPECT_TRUE(r.body.starts_with("{\"notes\":[")) << r.body;
+    const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+    ASSERT_FALSE(obj.is_discarded()) << r.body;
+    // Structural guards: every dig below is then safe on any body.
+    ASSERT_TRUE(obj.contains("total") && obj["total"].is_number_integer())
+        << r.body;
+    ASSERT_TRUE(obj.contains("notes") && obj["notes"].is_array()) << r.body;
+    ASSERT_GE(obj["notes"].size(), 2u) << r.body;
+    ASSERT_TRUE(obj["notes"][0].is_object() && obj["notes"][1].is_object())
+        << r.body;
+    EXPECT_EQ(obj["total"].get<int>(), 2);
+    EXPECT_EQ(obj["notes"].size(), 2u);
+    const std::vector<std::string> want_keys = {"id",
+                                                "state",
+                                                "tags",
+                                                "priority",
+                                                "created",
+                                                "modified",
+                                                "source",
+                                                "processing",
+                                                "snippet"};
+    std::vector<std::string> got_keys;
+    for (const auto& [k, v] : obj["notes"][0].items()) {
+        got_keys.push_back(k);
+    }
+    EXPECT_EQ(got_keys, want_keys);
+    ASSERT_TRUE(obj["notes"][0].contains("id") && obj["notes"][1].contains("id"))
+        << r.body;
+    // Newest first: the index sorts ORDER BY modified DESC, id DESC
+    // (index.cc:769, the order the differential gate pins), and the
+    // fixture runs on a real clock, so the later-created note leads
+    // whether the stamps differ or tie on the id tie-break.
+    EXPECT_EQ(obj["notes"][0]["id"].get<std::string>(), b);
+    EXPECT_EQ(obj["notes"][1]["id"].get<std::string>(), a);
+    ASSERT_TRUE(obj["notes"][0].contains("source") &&
+                obj["notes"][0]["source"].is_object() &&
+                obj["notes"][0]["source"].contains("kind"))
+        << r.body;
+    ASSERT_TRUE(obj["notes"][0].contains("processing") &&
+                obj["notes"][0]["processing"].is_object() &&
+                obj["notes"][0]["processing"].contains("status"))
+        << r.body;
+    EXPECT_EQ(obj["notes"][0]["source"]["kind"].get<std::string>(), "text");
+    EXPECT_EQ(obj["notes"][0]["processing"]["status"].get<std::string>(),
+              "pending");
+}
+
+// Port of tests/system/api_test.go TestListFilters (:406-465): every
+// filter of DESIGN.md 5.4, the AND/OR combination rules, pagination and
+// the modified_since boundary.
+TEST_F(ApiTest, ListFiltersMatchGoSystemSuite) {
+    const auto a = CreateNote("buy milk", {}, "todo");
+    CreateNote("buy bread", {domain::Tag{"groceries", "human"}});
+    CreateNote("fix kernel panic", {domain::Tag{"work", "agent"}});
+
+    auto total_of = [&](const std::string& q) {
+        auto r = Req("GET", "/v1/notes?" + q, "", "", Authed());
+        EXPECT_EQ(r.status, 200) << q << ": " << r.body;
+        return ListTotal(r.body);
+    };
+    EXPECT_EQ(total_of("q=milk"), 1);
+    EXPECT_EQ(total_of("q=buy"), 2);
+    EXPECT_EQ(total_of("tag=work"), 1);
+    EXPECT_EQ(total_of("tag=groceries&state=todo"), 0);  // AND-combined
+    EXPECT_EQ(total_of("state=todo&state=archived"), 1);  // repeated OR
+    EXPECT_EQ(total_of("processing_status=pending"), 3);
+
+    // state=todo singles out the first note.
+    auto todo = Req("GET", "/v1/notes?state=todo", "", "", Authed());
+    ASSERT_EQ(todo.status, 200) << todo.body;
+    const auto todo_obj =
+        nlohmann::ordered_json::parse(todo.body, nullptr, false);
+    ASSERT_FALSE(todo_obj.is_discarded()) << todo.body;
+    ASSERT_TRUE(todo_obj.contains("total") && todo_obj["total"].is_number_integer())
+        << todo.body;
+    ASSERT_TRUE(todo_obj.contains("notes") && todo_obj["notes"].is_array())
+        << todo.body;
+    ASSERT_GE(todo_obj["notes"].size(), 1u) << todo.body;
+    ASSERT_TRUE(todo_obj["notes"][0].is_object() &&
+                todo_obj["notes"][0].contains("id"))
+        << todo.body;
+    EXPECT_EQ(todo_obj["total"].get<int>(), 1);
+    ASSERT_EQ(todo_obj["notes"].size(), 1u);
+    EXPECT_EQ(todo_obj["notes"][0]["id"].get<std::string>(), a);
+
+    // limit/offset: total stays the universe count, the page shrinks.
+    auto pg = Req("GET", "/v1/notes?limit=1&offset=1", "", "", Authed());
+    ASSERT_EQ(pg.status, 200) << pg.body;
+    const auto pg_obj = nlohmann::ordered_json::parse(pg.body, nullptr, false);
+    ASSERT_FALSE(pg_obj.is_discarded()) << pg.body;
+    ASSERT_TRUE(pg_obj.contains("total") && pg_obj["total"].is_number_integer())
+        << pg.body;
+    ASSERT_TRUE(pg_obj.contains("notes") && pg_obj["notes"].is_array())
+        << pg.body;
+    EXPECT_EQ(pg_obj["total"].get<int>(), 3);
+    EXPECT_EQ(pg_obj["notes"].size(), 1u);
+
+    // modified_since: a future instant empties, an ancient one keeps all.
+    const auto future =
+        store::FormatTimestamp(store_->Now() + std::chrono::hours(1));
+    EXPECT_EQ(total_of("modified_since=" + future), 0);
+    EXPECT_EQ(total_of("modified_since=2000-01-01T00:00:00Z"), 3);
+}
+
+// The bad-param battery (server.go:300-374): every invalid query value
+// answers 400 with the exact echoed envelope.
+TEST_F(ApiTest, ListBadParamsAnswer400WithReason) {
+    struct Case {
+        const char* query;
+        const char* body;
+    };
+    const Case cases[] = {
+        {"limit=abc", "{\"error\":\"invalid limit\"}\n"},
+        {"limit=--1", "{\"error\":\"invalid limit\"}\n"},
+        {"offset=-1", "{\"error\":\"invalid offset\"}\n"},
+        {"offset=--1", "{\"error\":\"invalid offset\"}\n"},
+        {"state=bogus", "{\"error\":\"invalid state bogus\"}\n"},
+        {"min_age=7x", "{\"error\":\"invalid min_age 7x\"}\n"},
+        {"min_age=2562047h2562047h",
+         "{\"error\":\"invalid min_age 2562047h2562047h\"}\n"},
+        {"max_age=x", "{\"error\":\"invalid max_age x\"}\n"},
+        {"modified_since=noon", "{\"error\":\"invalid modified_since noon\"}\n"},
+        {"processing_status=bogus",
+         "{\"error\":\"invalid processing_status bogus\"}\n"},
+        {"remind_due=yes", "{\"error\":\"invalid remind_due\"}\n"},
+        {"defer_due=maybe", "{\"error\":\"invalid defer_due\"}\n"},
+    };
+    for (const auto& tc : cases) {
+        auto r =
+            Req("GET", std::string("/v1/notes?") + tc.query, "", "", Authed());
+        EXPECT_EQ(r.status, 400) << tc.query << ": " << r.body;
+        EXPECT_EQ(r.body, tc.body) << tc.query;
+    }
+}
+
+// parseAge (server.go:724-733) and parseBool (server.go:735-747) edges:
+// day suffixes and Go durations pass, the day path rejects negatives
+// while ParseDuration tolerates them, booleans admit true/false only.
+TEST_F(ApiTest, AgeAndBoolParsingEdges) {
+    for (const char* q :
+         {"min_age=7d", "max_age=36h", "min_age=45m", "min_age=-1h",
+          "min_age=0s"}) {
+        auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
+        EXPECT_EQ(r.status, 200) << q << ": " << r.body;
+    }
+    auto neg_day = Req("GET", "/v1/notes?min_age=-1d", "", "", Authed());
+    EXPECT_EQ(neg_day.status, 400) << neg_day.body;
+    EXPECT_EQ(neg_day.body, "{\"error\":\"invalid min_age -1d\"}\n");
+    for (const char* q : {"remind_due=true", "remind_due=false",
+                          "defer_due=true", "defer_due=false"}) {
+        auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
+        EXPECT_EQ(r.status, 200) << q << ": " << r.body;
+    }
+}
+
+// Go's ParseDuration ceiling and the age-window rounding. Go's
+// leadingInt caps the integer part at exactly 2^63, so 292-year
+// nanosecond durations are LEGAL and their filter excludes everything;
+// the replica must answer 200 with an empty list, not a parse error or
+// a wrapped negative. The age window then rounds: Go floors
+// (Now - age) to the calendar second (fmtTime is RFC3339 with no
+// fraction), which for a whole-second Now equals Now - ceil(age). A
+// note created in second C, queried in second C+1 with min_age=1500ms,
+// is EXCLUDED on both sides (younger than the floored cutoff);
+// truncating the age first would include it. The delta=1 alignment is
+// polled from the wall clock so the assertion is deterministic.
+TEST_F(ApiTest, NearCeilingDurationsAndAgeWindow) {
+    // Near-2^63 nanosecond durations: legal in Go, 200 + empty list.
+    for (const char* q : {"min_age=9223372036854775807ns",
+                          "min_age=9223372036854775296ns"}) {
+        auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
+        ASSERT_EQ(r.status, 200) << q << ": " << r.body;
+        const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+        ASSERT_FALSE(obj.is_discarded()) << r.body;
+        ASSERT_TRUE(obj.contains("total") && obj["total"].is_number_integer())
+            << r.body;
+        ASSERT_TRUE(obj.contains("notes") && obj["notes"].is_array())
+            << r.body;
+        EXPECT_EQ(obj["total"].get<int>(), 0) << q << ": " << r.body;
+        EXPECT_EQ(obj["notes"].size(), 0u) << q << ": " << r.body;
+    }
+
+    // Sub-second age window: pin delta=1 (note created in second C,
+    // query in second C+1), then assert Go's exclusion.
+    const auto id = CreateNote("too young to be old");
+    ASSERT_FALSE(id.empty());
+    long long c_epoch = 0;
+    {
+        auto r = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        ASSERT_EQ(r.status, 200) << r.body;
+        const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+        ASSERT_FALSE(obj.is_discarded()) << r.body;
+        ASSERT_TRUE(obj.contains("created") && obj["created"].is_string())
+            << r.body;
+        const std::string stamp = obj["created"].get<std::string>();
+        // "YYYY-MM-DDTHH:MM:SSZ" -> epoch seconds via the days-from-
+        // civil algorithm (no libc timegm: the build pins ISO -std=c++23).
+        int y = 0, mo = 0, d = 0, hh = 0, mi = 0, ss = 0;
+        ASSERT_EQ(std::sscanf(stamp.c_str(), "%d-%d-%dT%d:%d:%dZ", &y, &mo,
+                              &d, &hh, &mi, &ss),
+                  6)
+            << stamp;
+        const long long yy = y - (mo <= 2 ? 1 : 0);
+        const long long era = (yy >= 0 ? yy : yy - 399) / 400;
+        const long long yoe = yy - era * 400;
+        const long long doy =
+            (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        c_epoch = (era * 146097LL + doe - 719468) * 86400LL + hh * 3600LL +
+                  mi * 60LL + ss;
+    }
+    // Poll until the wall clock enters second C+1 (bounded; a skewed
+    // clock fails loudly instead of silently weakening the assertion).
+    bool aligned = false;
+    for (int i = 0; i < 300 && !aligned; ++i) {
+        const auto now_s =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        aligned = now_s == c_epoch + 1;
+        if (!aligned) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    ASSERT_TRUE(aligned) << "wall clock never entered second C+1";
+    auto r = Req("GET", "/v1/notes?min_age=1500ms", "", "", Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+    ASSERT_FALSE(obj.is_discarded()) << r.body;
+    ASSERT_TRUE(obj.contains("total") && obj["total"].is_number_integer())
+        << r.body;
+    EXPECT_EQ(obj["total"].get<int>(), 0) << r.body;
+}
+
+// Port of tests/api/api_test.go TestTagsEndpoint (:373-405): auth-gated,
+// empty index answers {"tags":[]}, populated index orders by count.
+TEST_F(ApiTest, TagsEndpointPort) {
+    auto unauthed = Req("GET", "/v1/tags");
+    EXPECT_EQ(unauthed.status, 401);
+    auto empty = Req("GET", "/v1/tags", "", "", Authed());
+    EXPECT_EQ(empty.status, 200) << empty.body;
+    EXPECT_EQ(empty.body, "{\"tags\":[]}\n");
+
+    CreateNote("kernel oops",
+               {domain::Tag{"kernel", "human"}, domain::Tag{"idea", "human"}});
+    CreateNote("kernel panic again", {domain::Tag{"kernel", "human"}});
+    CreateNote("no tags here");
+
+    auto r = Req("GET", "/v1/tags", "", "", Authed());
+    EXPECT_EQ(r.status, 200) << r.body;
+    EXPECT_NE(r.body.find("\"tags\":[{\"tag\":\"kernel\",\"count\":2},"
+                          "{\"tag\":\"idea\",\"count\":1}]"),
+              std::string::npos)
+        << r.body;
+}
+
+// Port of tests/system/api_test.go TestGetNote (:381-404) plus the
+// storeErr NotFound arm: the compact note document, created==modified
+// on a fresh note, and 404 for an unknown id.
+TEST_F(ApiTest, GetNoteRoundTripAndMisses) {
+    const auto id = CreateNote("the whole truth");
+    auto r = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    // FATAL status guard: a wrong-status body must never reach the dig.
+    ASSERT_EQ(r.status, 200) << r.body;
+    EXPECT_EQ(r.content_type, "application/json");
+    ASSERT_FALSE(r.body.empty());
+    EXPECT_EQ(r.body.find('\n'), r.body.size() - 1) << r.body;  // compact
+    EXPECT_TRUE(r.body.starts_with("{\"id\":\"" + id + "\"")) << r.body;
+    const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+    ASSERT_FALSE(obj.is_discarded()) << r.body;
+    // Structural guards: every dig below is then safe on any body.
+    ASSERT_TRUE(obj.contains("id") && obj["id"].is_string()) << r.body;
+    ASSERT_TRUE(obj.contains("created") && obj["created"].is_string())
+        << r.body;
+    ASSERT_TRUE(obj.contains("modified") && obj["modified"].is_string())
+        << r.body;
+    ASSERT_TRUE(obj.contains("entries") && obj["entries"].is_array())
+        << r.body;
+    ASSERT_TRUE(obj.contains("dedup") && obj["dedup"].is_object() &&
+                obj["dedup"].contains("content_hash") &&
+                obj["dedup"]["content_hash"].is_string())
+        << r.body;
+    ASSERT_TRUE(obj.contains("state") && obj["state"].is_string()) << r.body;
+    ASSERT_TRUE(obj.contains("source") && obj["source"].is_object() &&
+                obj["source"].contains("kind"))
+        << r.body;
+    ASSERT_TRUE(obj.contains("processing") && obj["processing"].is_object() &&
+                obj["processing"].contains("status"))
+        << r.body;
+    EXPECT_EQ(obj["id"].get<std::string>(), id);
+    EXPECT_EQ(obj["created"].get<std::string>(),
+              obj["modified"].get<std::string>());
+    EXPECT_EQ(obj["entries"].size(), 1u);
+    EXPECT_TRUE(obj["dedup"]["content_hash"]
+                    .get<std::string>()
+                    .starts_with("sha256:"));
+    EXPECT_EQ(obj["state"].get<std::string>(), "inbox");
+    EXPECT_EQ(obj["source"]["kind"].get<std::string>(), "text");
+    EXPECT_EQ(obj["processing"]["status"].get<std::string>(), "pending");
+
+    auto unknown = Req("GET", "/v1/notes/01NONEXISTENT", "", "", Authed());
+    EXPECT_EQ(unknown.status, 404) << unknown.body;
+    EXPECT_EQ(unknown.body, "{\"error\":\"note not found\"}\n");
+}
+
+// Port of tests/system/api_test.go TestTraversalIDCannotEscapeNotesDir
+// (:724-761), simplified: a canary file lives one level ABOVE the notes
+// dir under the id the traversal targets; a vulnerable Read would
+// surface it, a defended one answers 404 without the canary text.
+TEST_F(ApiTest, TraversalIdCannotEscapeNotesDir) {
+    const std::string stem = "lucien-api-canary-" + std::to_string(::getpid()) +
+                             "-" + std::to_string(next_tag_++);
+    const fs::path canary_path = dir_.parent_path() / (stem + ".json");
+    {
+        std::ofstream f(canary_path);
+        f << "{\"id\":\"../" << stem << "\",\"marker\":\"CANARY top secret\"}";
+    }
+    struct Guard {
+        fs::path p;
+        ~Guard() {
+            std::error_code ec;
+            fs::remove(p, ec);
+        }
+    } guard{canary_path};
+
+    for (const std::string& target :
+         std::vector<std::string>{"..%2F" + stem, "%2e%2e%2Fsecret",
+                                  "..%2F..%2Fetc%2Fpasswd"}) {
+        auto r = Req("GET", "/v1/notes/" + target, "", "", Authed());
+        EXPECT_EQ(r.status, 404) << target << ": " << r.body;
+        EXPECT_EQ(r.body.find("CANARY"), std::string::npos) << target;
+    }
+}
+
+// Wire-byte escaping parity, probe-verified against Go 1.27: Go's
+// encoding/json with SetEscapeHTML(false) takes the five control
+// shortcuts (\b \f \n \r \t), escapes other C0 controls as lowercase-hex
+// \u00XX, keeps the HTML set RAW, passes DEL raw, and escapes
+// U+2028/U+2029 EVEN without the HTML set. nlohmann agrees on the
+// shortcuts but emits U+2028 raw, so the probe pins both sides of the
+// real divergence.
+TEST_F(ApiTest, EscapingParityOnWireBytes) {
+    // Adjacent-string literals close every \x escape at a literal
+    // boundary: C++ hex escapes greedily consume following hex digits,
+    // so "\x08e" would misparse as 0x8E and "\xa8b" as an out-of-range
+    // value.
+    CreateNote("escaping probe",
+               {domain::Tag{"kern\x08" "el\x0c" "pan\x01i<c>&x", "human"},
+                domain::Tag{"a\xe2\x80\xa8" "b", "human"}});
+    // DEL passes RAW and each invalid UTF-8 byte becomes one raw
+    // U+FFFD (both arms of the fact sheet's escape rule). The wire
+    // bytes are the raw UTF-8 encoding EF BF BD, NOT the \ufffd JSON
+    // escape: Go's encoder writes the substituted rune directly.
+    CreateNote("del and bad bytes",
+               {domain::Tag{"del\x7f" "raw", "human"},
+                domain::Tag{"bad\xff" "byte", "human"}});
+    auto r = Req("GET", "/v1/notes", "", "", Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    EXPECT_NE(r.body.find("\"name\":\"kern\\bel\\fpan\\u0001i<c>&x\""),
+              std::string::npos)
+        << r.body;
+    EXPECT_NE(r.body.find("\"name\":\"a\\u2028b\""), std::string::npos)
+        << r.body;
+    EXPECT_NE(r.body.find("\"name\":\"del\x7f" "raw\""), std::string::npos)
+        << r.body;
+    // Split hex escapes: each \x closes at its literal boundary, so
+    // "\xef" "\xbf" "\xbd" concatenate to the three raw U+FFFD bytes.
+    EXPECT_NE(r.body.find("\"name\":\"bad\xef" "\xbf" "\xbd" "byte\""),
+              std::string::npos)
+        << r.body;
+    // The wrong rule (\u0008 for a backspace) must never appear.
+    EXPECT_EQ(r.body.find("\\u0008"), std::string::npos) << r.body;
+}
+
+// storeErr's Corrupt arm (server.go:550-552): 500 envelope plus the
+// ERROR log line. The other arms (conflict, 415, default) ride the
+// mutation slices 4.3-4.5, where their triggers live.
+TEST_F(ApiTest, GetCorruptNoteAnswers500) {
+    const auto id = CreateNote("corrupt me");
+    {
+        std::ofstream f(dir_ / (id + ".json"));
+        f << "{bad json";
+    }
+    auto r = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    EXPECT_EQ(r.status, 500) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"note file corrupt\"}\n");
+    EXPECT_NE(logger_->Dump().find("ERROR corrupt note file"),
+              std::string::npos)
         << logger_->Dump();
 }
 

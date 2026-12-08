@@ -7,8 +7,8 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "api",
-    srcs = ["server.cc"],
-    hdrs = ["server.h"],
+    srcs = ["json.cc", "server.cc"],
+    hdrs = ["json.h", "server.h"],
     linkopts = ["-pthread"],  # httplib serves thread-per-connection
     # httplib caps regex-route matching at 256 path characters by
     # default; an overlong path then matches NO route (even the
@@ -23,10 +23,11 @@ cc_library(
         "//config:config",
         "//index:index",
         "//log:log",
+        "//store:codec",  # FormatTimestamp + ParseTimestamp: the API's
+                          # time renderers ride the audited codec
         "//store:store",
         "//third_party/httplib:httplib",
         "//third_party/sha256:sha256",
-        "@nlohmann_json//:json",
     ],
     visibility = ["//visibility:public"],
 )
@@ -45,5 +46,6 @@ cc_test(
         "//third_party/sha256:sha256",
         "//third_party/httplib:httplib",
         "@googletest//:gtest_main",
+        "@nlohmann_json//:json",  # PARSING only: response assertions
     ],
 )
