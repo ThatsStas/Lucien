@@ -1,0 +1,30 @@
+# Differential gate (plan phase 3, slice 3.5): the scripted mutation
+# corpus plus the golden its Go generator-of-record produces. The C++
+# test replays the script against the real store+index and compares the
+# id-masked projections. Regenerate the golden from the repository root:
+#
+#   go build -o <scratch>/difftest-gen ./tests/difftest
+#   <scratch>/difftest-gen -script cpp/testing/difftest/script.json \
+#       -out cpp/testing/difftest/golden.json
+
+filegroup(
+    name = "corpus",
+    srcs = glob(["*.json"]),
+    visibility = ["//visibility:public"],
+)
+
+load("@rules_cc//cc:defs.bzl", "cc_test")
+
+cc_test(
+    name = "differential_test",
+    srcs = ["differential_test.cc"],
+    data = [":corpus"],
+    deps = [
+        "//domain:domain",
+        "//index:index",
+        "//store:codec",
+        "//store:store",
+        "@googletest//:gtest_main",
+        "@nlohmann_json//:json",
+    ],
+)

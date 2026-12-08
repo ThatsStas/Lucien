@@ -1,0 +1,72 @@
+{
+  "_comment": "Differential-gate corpus (plan phase 3, slice 3.5). Driven by BOTH backends: tests/difftest/main.go (Go generator-of-record, produces golden.json) and cpp/testing/difftest/differential_test.cc (C++ replay, compares). Note ids are random ULIDs, so notes are named symbolically ($n1...) and projections mask ids to refs. CORPUS INVARIANT: every mutation advances the clock, so every note carries a DISTINCT modified stamp at every snapshot — ORDER BY modified DESC, id DESC stays deterministic without the id tie-break ever engaging (both generators fail loud on a tie). CompleteStep is deliberately absent: its apply closure is not scriptable, and claim/fail_step cover the processing-status space. Clock offsets are seconds from base_epoch_sec (2026-01-01T12:00:00Z).",
+  "base_epoch_sec": 1767268800,
+  "steps": [
+    {"op": "create", "ref": "$n1", "text": "hello world", "tags": [["greet", "human"]]},
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "create", "ref": "$n2", "text": "kernel_panic debugging notes", "tags": [["kernel", "agent"], ["debug", "agent"]], "priority": 3},
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "create", "ref": "$n3", "text": "meeting notes 100% sure", "tags": [["meet", "human"]], "state": "todo"},
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "create", "ref": "$n4", "text": "quiet note"},
+    {"op": "advance_clock", "seconds": 60},
+
+    {"op": "query", "filters": {}},
+    {"op": "query", "filters": {"states": ["todo"]}},
+    {"op": "query", "filters": {"tags": ["kernel"]}},
+    {"op": "query", "filters": {"q": "kernel"}},
+    {"op": "query", "filters": {"q": "_"}},
+    {"op": "query", "filters": {"q": "100%"}},
+    {"op": "query", "filters": {"min_age_sec": 90}},
+    {"op": "query", "filters": {"max_age_sec": 90}},
+    {"op": "query", "filters": {"remind_due": true}},
+    {"op": "query", "filters": {"processing_status": "pending"}},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "append_text", "ref": "$n2", "text": "follow-up: bisect the panic"},
+    {"op": "query", "filters": {"q": "bisect"}},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "edit", "ref": "$n3", "state": "done", "base_modified_lag_sec": 240},
+    {"op": "query", "filters": {"states": ["done"]}},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "create", "ref": "$n5", "text": "reminder note", "tags": [["remind", "agent"]], "remind_offset_sec": 60, "defer_offset_sec": 600},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "query", "filters": {"remind_due": true}},
+    {"op": "query", "filters": {"defer_due": true}},
+    {"op": "query", "filters": {"modified_since_lag_sec": 180}},
+    {"op": "query", "filters": {"processing_status": "pending", "limit": 2, "offset": 1}},
+
+    {"op": "claim", "ref": "$n2"},
+    {"op": "query", "filters": {"processing_status": "running"}},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "fail_step", "ref": "$n2", "step": "embed", "retry_count": 1, "retry_offset_sec": 120, "last_err": "whisper exploded"},
+    {"op": "discover_due", "limit": 32},
+    {"op": "earliest_retry"},
+
+    {"op": "advance_clock", "seconds": 180},
+    {"op": "discover_due", "limit": 32},
+    {"op": "earliest_retry"},
+
+    {"op": "advance_clock", "seconds": 60},
+    {"op": "create", "ref": "$n6", "text": "kernel tuning guide", "tags": [["kernel", "human"]]},
+    {"op": "tags"},
+    {"op": "query", "filters": {"tags": ["kernel"]}},
+
+    {"op": "delete", "ref": "$n4"},
+    {"op": "query", "filters": {}},
+    {"op": "tags"},
+
+    {"op": "discover_due", "limit": 0},
+    {"op": "earliest_retry"},
+
+    {"op": "claim", "ref": "$n2"},
+    {"op": "fail_step", "ref": "$n2", "step": "embed", "retry_count": 2, "retry_offset_sec": null, "last_err": "permanent"},
+    {"op": "discover_due", "limit": 32},
+    {"op": "earliest_retry"},
+    {"op": "query", "filters": {"processing_status": "failed"}}
+  ]
+}

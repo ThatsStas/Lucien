@@ -1,0 +1,932 @@
+{
+  "base_epoch_sec": 1767268800,
+  "snapshots": [
+    {
+      "step": 8,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:03:00Z",
+            "id": "$n4",
+            "modified": "2026-01-01T12:03:00Z",
+            "priority": 0,
+            "snippet": "quiet note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": []
+          },
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:02:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "todo",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:00:00Z",
+            "id": "$n1",
+            "modified": "2026-01-01T12:00:00Z",
+            "priority": 0,
+            "snippet": "hello world",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "greet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 4
+      }
+    },
+    {
+      "step": 9,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:02:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "todo",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 10,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 11,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 12,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 13,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:02:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "todo",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 14,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:02:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "todo",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:00:00Z",
+            "id": "$n1",
+            "modified": "2026-01-01T12:00:00Z",
+            "priority": 0,
+            "snippet": "hello world",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "greet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 3
+      }
+    },
+    {
+      "step": 15,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:03:00Z",
+            "id": "$n4",
+            "modified": "2026-01-01T12:03:00Z",
+            "priority": 0,
+            "snippet": "quiet note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": []
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 16,
+      "op": "query",
+      "result": {
+        "notes": [],
+        "total": 0
+      }
+    },
+    {
+      "step": 17,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:03:00Z",
+            "id": "$n4",
+            "modified": "2026-01-01T12:03:00Z",
+            "priority": 0,
+            "snippet": "quiet note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": []
+          },
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:02:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "todo",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:01:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:00:00Z",
+            "id": "$n1",
+            "modified": "2026-01-01T12:00:00Z",
+            "priority": 0,
+            "snippet": "hello world",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "greet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 4
+      }
+    },
+    {
+      "step": 20,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 23,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:06:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "done",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 27,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:07:00Z",
+            "id": "$n5",
+            "modified": "2026-01-01T12:07:00Z",
+            "priority": 0,
+            "snippet": "reminder note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "remind",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 28,
+      "op": "query",
+      "result": {
+        "notes": [],
+        "total": 0
+      }
+    },
+    {
+      "step": 29,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:07:00Z",
+            "id": "$n5",
+            "modified": "2026-01-01T12:07:00Z",
+            "priority": 0,
+            "snippet": "reminder note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "remind",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:06:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "done",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 3
+      }
+    },
+    {
+      "step": 30,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:06:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "done",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 5
+      }
+    },
+    {
+      "step": 32,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "running",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    },
+    {
+      "step": 35,
+      "op": "discover_due",
+      "result": {
+        "ids": [
+          "$n1",
+          "$n3",
+          "$n4",
+          "$n5"
+        ]
+      }
+    },
+    {
+      "step": 36,
+      "op": "earliest_retry",
+      "result": {
+        "offset_sec": 660
+      }
+    },
+    {
+      "step": 38,
+      "op": "discover_due",
+      "result": {
+        "ids": [
+          "$n1",
+          "$n2",
+          "$n3",
+          "$n4",
+          "$n5"
+        ]
+      }
+    },
+    {
+      "step": 39,
+      "op": "earliest_retry",
+      "result": {
+        "offset_sec": null
+      }
+    },
+    {
+      "step": 42,
+      "op": "tags",
+      "result": {
+        "tags": [
+          {
+            "count": 2,
+            "tag": "kernel"
+          },
+          {
+            "count": 1,
+            "tag": "debug"
+          },
+          {
+            "count": 1,
+            "tag": "greet"
+          },
+          {
+            "count": 1,
+            "tag": "meet"
+          },
+          {
+            "count": 1,
+            "tag": "remind"
+          }
+        ]
+      }
+    },
+    {
+      "step": 43,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:13:00Z",
+            "id": "$n6",
+            "modified": "2026-01-01T12:13:00Z",
+            "priority": 0,
+            "snippet": "kernel tuning guide",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 2
+      }
+    },
+    {
+      "step": 45,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:13:00Z",
+            "id": "$n6",
+            "modified": "2026-01-01T12:13:00Z",
+            "priority": 0,
+            "snippet": "kernel tuning guide",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "kernel",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:07:00Z",
+            "id": "$n5",
+            "modified": "2026-01-01T12:07:00Z",
+            "priority": 0,
+            "snippet": "reminder note",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "remind",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:02:00Z",
+            "id": "$n3",
+            "modified": "2026-01-01T12:06:00Z",
+            "priority": 0,
+            "snippet": "meeting notes 100% sure",
+            "source_kind": "text",
+            "state": "done",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "meet",
+                "human"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          },
+          {
+            "created": "2026-01-01T12:00:00Z",
+            "id": "$n1",
+            "modified": "2026-01-01T12:00:00Z",
+            "priority": 0,
+            "snippet": "hello world",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "pending",
+            "step": "tag",
+            "tags": [
+              [
+                "greet",
+                "human"
+              ]
+            ]
+          }
+        ],
+        "total": 5
+      }
+    },
+    {
+      "step": 46,
+      "op": "tags",
+      "result": {
+        "tags": [
+          {
+            "count": 2,
+            "tag": "kernel"
+          },
+          {
+            "count": 1,
+            "tag": "debug"
+          },
+          {
+            "count": 1,
+            "tag": "greet"
+          },
+          {
+            "count": 1,
+            "tag": "meet"
+          },
+          {
+            "count": 1,
+            "tag": "remind"
+          }
+        ]
+      }
+    },
+    {
+      "step": 47,
+      "op": "discover_due",
+      "result": {
+        "ids": [
+          "$n1",
+          "$n2",
+          "$n3",
+          "$n5",
+          "$n6"
+        ]
+      }
+    },
+    {
+      "step": 48,
+      "op": "earliest_retry",
+      "result": {
+        "offset_sec": null
+      }
+    },
+    {
+      "step": 51,
+      "op": "discover_due",
+      "result": {
+        "ids": [
+          "$n1",
+          "$n3",
+          "$n5",
+          "$n6"
+        ]
+      }
+    },
+    {
+      "step": 52,
+      "op": "earliest_retry",
+      "result": {
+        "offset_sec": null
+      }
+    },
+    {
+      "step": 53,
+      "op": "query",
+      "result": {
+        "notes": [
+          {
+            "created": "2026-01-01T12:01:00Z",
+            "id": "$n2",
+            "modified": "2026-01-01T12:05:00Z",
+            "priority": 3,
+            "snippet": "kernel_panic debugging notes",
+            "source_kind": "text",
+            "state": "inbox",
+            "status": "failed",
+            "step": "embed",
+            "tags": [
+              [
+                "kernel",
+                "agent"
+              ],
+              [
+                "debug",
+                "agent"
+              ]
+            ]
+          }
+        ],
+        "total": 1
+      }
+    }
+  ]
+}
