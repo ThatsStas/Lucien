@@ -27,6 +27,7 @@
 #define LUCIEN_STORE_STORE_H
 
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -128,8 +129,10 @@ struct AllResult {
 };
 
 // EntryEdit mirrors store.go:279-282: rewrite one entry's text in place.
+// The id carrier is int64 (Go's int width); entry ids themselves are
+// small ints, and a wider literal simply matches nothing.
 struct EntryEdit {
-    int id = 0;
+    int64_t id = 0;
     std::string text;
 };
 
@@ -140,7 +143,11 @@ struct EntryEdit {
 struct Patch {
     std::optional<std::string> state;
     std::optional<std::vector<domain::Tag>> tags;
-    std::optional<int> priority;
+    // int64 carrier (Go's *int width): an out-of-int32 literal travels
+    // to the store and dies on the -20..19 range check with its full
+    // value in the text. The note field stays int32; the assignment
+    // below runs only after the range check passed.
+    std::optional<int64_t> priority;
     bool set_remind_at = false;
     std::optional<Clock::time_point> remind_at;
     bool set_defer_until = false;

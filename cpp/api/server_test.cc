@@ -1179,5 +1179,462 @@ TEST_F(ApiTest, CreateAudioErrors) {
         << r3.body;
 }
 
+// ---- S2: the mutation routes (append, patch, delete, reindex) ---------------
+//
+// OUR contracts (fast-path plan): strict RFC 8259 decode with the same
+// envelope texts as create; success answers the FULL note JSON (compact);
+// a stale patch answers 409 with the full CURRENT note (no envelope) so
+// the client can merge; delete echoes the requested id; reindex answers
+// {"reindexed": N}. The priority carrier is int64 end to end (Go's *int
+// width), so an out-of-int32 literal reaches the store's range text.
+
+// The note's current modified stamp, read through the GET route. Every
+// mutating patch case re-reads it: a successful patch bumps the stamp.
+// Each test defines its own CurrentBase lambda (statement expressions
+// are a GCC extension; the suite stays portable C++23).
+
+TEST_F(ApiTest, AppendTextRouteE2E) {
+    const std::string id = CreateNote("buy milk");
+
+    // Happy path: 200 + the full note JSON with the appended entry.
+    auto r = Req("POST", "/v1/notes/" + id + "/append",
+                 R"({"text":"buy oat milk"})", "application/json", Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    auto note = nlohmann::json::parse(r.body);
+    EXPECT_EQ(note["id"], id) << r.body;
+    ASSERT_EQ(note["entries"].size(), 2u) << r.body;
+    EXPECT_EQ(note["entries"][1]["text"], "buy oat milk") << r.body;
+    EXPECT_EQ(note["entries"][1]["kind"], "text") << r.body;
+    // The chain re-entered at embed/pending.
+    EXPECT_EQ(note["processing"]["step"], "embed") << r.body;
+    EXPECT_EQ(note["processing"]["status"], "pending") << r.body;
+    // The GET route reflects the append.
+    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    ASSERT_EQ(g.status, 200) << g.body;
+    EXPECT_EQ(nlohmann::json::parse(g.body)["entries"].size(), 2u) << g.body;
+
+    // Missing note (well-formed ULID, absent): 404.
+    auto m = Req("POST", "/v1/notes/01JJJJJJJJJJJJJJJJJJJJJJ/append",
+                 R"({"text":"x"})", "application/json", Authed());
+    EXPECT_EQ(m.status, 404) << m.body;
+    EXPECT_EQ(m.body, "{\"error\":\"note not found\"}\n") << m.body;
+
+    // The dispatcher corner: /v1/notes/append reads id "append", which
+    // fails the store's ULID gate as NotFound (Go's TrimSuffix leaves
+    // the same id; same observable 404).
+    auto c = Req("POST", "/v1/notes/append", R"({"text":"x"})",
+                 "application/json", Authed());
+    EXPECT_EQ(c.status, 404) << c.body;
+    EXPECT_EQ(c.body, "{\"error\":\"note not found\"}\n") << c.body;
+
+    // Missing text: the handler's required-field text.
+    auto nt = Req("POST", "/v1/notes/" + id + "/append", R"({"state":"x"})",
+                  "application/json", Authed());
+    EXPECT_EQ(nt.status, 400) << nt.body;
+    EXPECT_EQ(nt.body, "{\"error\":\"text is required\"}\n") << nt.body;
+
+    // Wrong type: the per-field text.
+    auto wt = Req("POST", "/v1/notes/" + id + "/append", R"({"text":5})",
+                  "application/json", Authed());
+    EXPECT_EQ(wt.status, 400) << wt.body;
+    EXPECT_EQ(wt.body, "{\"error\":\"text must be a string\"}\n") << wt.body;
+
+    // Blank text: the store's gate (runs before the lookup).
+    auto bt = Req("POST", "/v1/notes/" + id + "/append",
+                  R"({"text":"   "})", "application/json", Authed());
+    EXPECT_EQ(bt.status, 400) << bt.body;
+    EXPECT_EQ(bt.body, "{\"error\":\"append requires non-empty text\"}\n")
+        << bt.body;
+
+    // Malformed JSON: the blunt decode text.
+    auto mj = Req("POST", "/v1/notes/" + id + "/append", R"({"text":)",
+                  "application/json", Authed());
+    EXPECT_EQ(mj.status, 400) << mj.body;
+    EXPECT_EQ(mj.body, "{\"error\":\"invalid JSON body\"}\n") << mj.body;
+
+    // Unknown members: ignored (OUR contract), so this appends.
+    auto uk = Req("POST", "/v1/notes/" + id + "/append",
+                  R"({"text":"ignored extras","bogus":1})",
+                  "application/json", Authed());
+    EXPECT_EQ(uk.status, 200) << uk.body;
+
+    // Foreign content type: the same 415 text as create.
+    auto ft = Req("POST", "/v1/notes/" + id + "/append", "text=x",
+                  "text/plain", Authed());
+    EXPECT_EQ(ft.status, 415) << ft.body;
+    EXPECT_EQ(
+        ft.body,
+        "{\"error\":\"application/json or multipart/form-data required\"}\n")
+        << ft.body;
+}
+
+TEST_F(ApiTest, AppendAudioRouteE2E) {
+    const std::string id = CreateNote("voice memo");
+    const std::string audio(64, 'q');
+
+    // Happy path: 200, the chain re-enters at transcribe/pending, and
+    // the buffer file lands beside the note JSON.
+    auto r = Req("POST", "/v1/notes/" + id + "/append",
+                 MultipartBody(MpFile{"clip.m4a", audio}, {}),
+                 MpContentType(), Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    auto note = nlohmann::json::parse(r.body);
+    EXPECT_EQ(note["id"], id) << r.body;
+    EXPECT_EQ(note["processing"]["step"], "transcribe") << r.body;
+    EXPECT_EQ(note["processing"]["status"], "pending") << r.body;
+    int buffers = 0;
+    for (const auto& e : fs::directory_iterator(dir_)) {
+        const std::string name = e.path().filename().string();
+        if (name.rfind(id + ".", 0) == 0 && name.ends_with(".m4a")) {
+            ++buffers;
+        }
+    }
+    EXPECT_EQ(buffers, 1) << "audio buffer missing on disk";
+
+    // The transcription gate: entry_edit on a pending note answers 409.
+    auto CurrentBase = [&]() {
+        auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        EXPECT_EQ(g.status, 200) << g.body;
+        return nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    };
+    const std::string base = CurrentBase();
+    auto ee = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + base +
+                      R"(","entry_edit":{"id":1,"text":"x"}})",
+                  "application/json", Authed());
+    EXPECT_EQ(ee.status, 409) << ee.body;
+    EXPECT_EQ(ee.body,
+              "{\"error\":\"transcription in flight; retry after it "
+              "lands\"}\n")
+        << ee.body;
+
+    // The extension asymmetry: the whitelist gates BEFORE the note
+    // lookup, so a bad extension on a MISSING note still answers 415
+    // (Go's store.go:248 order; AppendText to a missing note answers
+    // 404 instead).
+    auto bm = Req("POST", "/v1/notes/01JJJJJJJJJJJJJJJJJJJJJJ/append",
+                  MultipartBody(MpFile{"clip.txt", audio}, {}),
+                  MpContentType(), Authed());
+    EXPECT_EQ(bm.status, 415) << bm.body;
+
+    // Bad extension on an existing note: 415 with the whitelisted text.
+    auto be = Req("POST", "/v1/notes/" + id + "/append",
+                  MultipartBody(MpFile{"clip.txt", audio}, {}),
+                  MpContentType(), Authed());
+    EXPECT_EQ(be.status, 415) << be.body;
+    EXPECT_EQ(be.body, "{\"error\":\"unsupported audio format .txt\"}\n")
+        << be.body;
+
+    // Missing file part: the required-field text. The body carries a
+    // non-file field part so the multipart framing is valid: a body
+    // with NO parts at all is rejected by the library's parser before
+    // the handler runs (bare 400, empty body).
+    auto mf = Req("POST", "/v1/notes/" + id + "/append",
+                  MultipartBody(std::nullopt, {{"noop", "1"}}),
+                  MpContentType(), Authed());
+    EXPECT_EQ(mf.status, 400) << mf.body;
+    EXPECT_EQ(mf.body, "{\"error\":\"file field is required\"}\n") << mf.body;
+
+    // Oversize upload: 413 with our text (fixture cap: 5 MB; the check
+    // is strict greater-than, so the probe is one byte over).
+    const std::string big((5u << 20) + 1, 'x');
+    auto ob = Req("POST", "/v1/notes/" + id + "/append",
+                  MultipartBody(MpFile{"big.m4a", big}, {}), MpContentType(),
+                  Authed());
+    EXPECT_EQ(ob.status, 413) << ob.body;
+    EXPECT_EQ(ob.body, "{\"error\":\"file too large\"}\n") << ob.body;
+}
+
+TEST_F(ApiTest, PatchFieldsBattery) {
+    const std::string id = CreateNote("buy milk");
+    auto CurrentBase = [&]() {
+        auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        EXPECT_EQ(g.status, 200) << g.body;
+        return nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    };
+
+    // Missing base_modified: the required-field text.
+    auto nb = Req("PATCH", "/v1/notes/" + id, "{}", "application/json",
+                  Authed());
+    EXPECT_EQ(nb.status, 400) << nb.body;
+    EXPECT_EQ(nb.body, "{\"error\":\"base_modified is required\"}\n")
+        << nb.body;
+
+    // Wrong type and unparseable stamps.
+    auto wb = Req("PATCH", "/v1/notes/" + id, R"({"base_modified":5})",
+                  "application/json", Authed());
+    EXPECT_EQ(wb.status, 400) << wb.body;
+    EXPECT_EQ(wb.body, "{\"error\":\"base_modified must be a string\"}\n")
+        << wb.body;
+    auto ib = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":"yesterday"})", "application/json",
+                  Authed());
+    EXPECT_EQ(ib.status, 400) << ib.body;
+    EXPECT_EQ(ib.body, "{\"error\":\"base_modified must be ISO 8601\"}\n")
+        << ib.body;
+
+    // Malformed JSON and a top-level non-object.
+    auto mj = Req("PATCH", "/v1/notes/" + id, R"({"base_",)",
+                  "application/json", Authed());
+    EXPECT_EQ(mj.status, 400) << mj.body;
+    EXPECT_EQ(mj.body, "{\"error\":\"invalid JSON body\"}\n") << mj.body;
+    auto ta = Req("PATCH", "/v1/notes/" + id, "[1]", "application/json",
+                  Authed());
+    EXPECT_EQ(ta.status, 400) << ta.body;
+    EXPECT_EQ(ta.body, "{\"error\":\"invalid JSON body\"}\n") << ta.body;
+
+    // State change: 200 + the stamped note.
+    auto st = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","state":"todo"})",
+                  "application/json", Authed());
+    ASSERT_EQ(st.status, 200) << st.body;
+    EXPECT_EQ(nlohmann::json::parse(st.body)["state"], "todo") << st.body;
+
+    // Invalid state: the store's text through the default arm.
+    auto bs = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","state":"bogus"})",
+                  "application/json", Authed());
+    EXPECT_EQ(bs.status, 400) << bs.body;
+    EXPECT_EQ(bs.body, "{\"error\":\"invalid state \\\"bogus\\\"\"}\n")
+        << bs.body;
+
+    // Tags: whole-list replace; form-one defaults by to "human".
+    auto tg = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","tags":["work"]})",
+                  "application/json", Authed());
+    ASSERT_EQ(tg.status, 200) << tg.body;
+    auto tn = nlohmann::json::parse(tg.body);
+    ASSERT_EQ(tn["tags"].size(), 1u) << tg.body;
+    EXPECT_EQ(tn["tags"][0]["name"], "work") << tg.body;
+    EXPECT_EQ(tn["tags"][0]["by"], "human") << tg.body;
+
+    // Invalid tag: the store's struct-format text.
+    auto gt = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","tags":[{"name":"x","by":"robot"}]})",
+                  "application/json", Authed());
+    EXPECT_EQ(gt.status, 400) << gt.body;
+    EXPECT_EQ(gt.body,
+              "{\"error\":\"invalid tag {Name:x By:robot}\"}\n")
+        << gt.body;
+
+    // Bad tags shape: the both-forms text.
+    auto bt = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","tags":"work"})",
+                  "application/json", Authed());
+    EXPECT_EQ(bt.status, 400) << bt.body;
+    EXPECT_EQ(bt.body,
+              "{\"error\":\"tags must be [\\\"name\\\",...] or "
+              "[{\\\"name\\\":...,\\\"by\\\":...}]\"}\n")
+        << bt.body;
+
+    // Priority: the int64 carrier reaches the store's range text for
+    // out-of-int32 literals (Go's *int width; the C++ Patch carrier was
+    // widened to match).
+    auto p5 = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","priority":5})",
+                  "application/json", Authed());
+    ASSERT_EQ(p5.status, 200) << p5.body;
+    EXPECT_EQ(nlohmann::json::parse(p5.body)["priority"], 5) << p5.body;
+    auto p99 = Req("PATCH", "/v1/notes/" + id,
+                   R"({"base_modified":")" + CurrentBase() +
+                       R"(","priority":99})",
+                   "application/json", Authed());
+    EXPECT_EQ(p99.status, 400) << p99.body;
+    EXPECT_EQ(p99.body, "{\"error\":\"priority 99 outside -20..19\"}\n")
+        << p99.body;
+    auto pbig = Req("PATCH", "/v1/notes/" + id,
+                    R"({"base_modified":")" + CurrentBase() +
+                        R"(","priority":5000000000})",
+                    "application/json", Authed());
+    EXPECT_EQ(pbig.status, 400) << pbig.body;
+    EXPECT_EQ(pbig.body,
+              "{\"error\":\"priority 5000000000 outside -20..19\"}\n")
+        << pbig.body;
+    auto pfl = Req("PATCH", "/v1/notes/" + id,
+                   R"({"base_modified":")" + CurrentBase() +
+                       R"(","priority":1.5})",
+                   "application/json", Authed());
+    EXPECT_EQ(pfl.status, 400) << pfl.body;
+    EXPECT_EQ(pfl.body, "{\"error\":\"priority must be an integer\"}\n")
+        << pfl.body;
+
+    // remind_at: set, then CLEAR with null; bad stamp and wrong type.
+    auto rs = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","remind_at":"2026-12-10T09:00:00Z"})",
+                  "application/json", Authed());
+    ASSERT_EQ(rs.status, 200) << rs.body;
+    EXPECT_EQ(nlohmann::json::parse(rs.body)["remind_at"],
+              "2026-12-10T09:00:00Z")
+        << rs.body;
+    auto rc = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","remind_at":null})",
+                  "application/json", Authed());
+    ASSERT_EQ(rc.status, 200) << rc.body;
+    EXPECT_EQ(nlohmann::json::parse(rc.body)["remind_at"], nullptr)
+        << rc.body;
+    auto rb = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","remind_at":"yesterday"})",
+                  "application/json", Authed());
+    EXPECT_EQ(rb.status, 400) << rb.body;
+    EXPECT_EQ(rb.body, "{\"error\":\"remind_at must be ISO 8601\"}\n")
+        << rb.body;
+    auto rt = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","remind_at":5})",
+                  "application/json", Authed());
+    EXPECT_EQ(rt.status, 400) << rt.body;
+    EXPECT_EQ(rt.body,
+              "{\"error\":\"remind_at must be a string or null\"}\n")
+        << rt.body;
+
+    // defer_until shares the nullable contract (one spot check).
+    auto df = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","defer_until":true})",
+                  "application/json", Authed());
+    EXPECT_EQ(df.status, 400) << df.body;
+    EXPECT_EQ(df.body,
+              "{\"error\":\"defer_until must be a string or null\"}\n")
+        << df.body;
+
+    // entry_edit: rewrite entry 1; unknown id answers the store's text.
+    auto e1 = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{"id":1,"text":"rewritten"}})",
+                  "application/json", Authed());
+    ASSERT_EQ(e1.status, 200) << e1.body;
+    auto en = nlohmann::json::parse(e1.body);
+    EXPECT_EQ(en["entries"][0]["text"], "rewritten") << e1.body;
+    auto e9 = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{"id":99,"text":"x"}})",
+                  "application/json", Authed());
+    EXPECT_EQ(e9.status, 400) << e9.body;
+    EXPECT_EQ(e9.body, "{\"error\":\"entry id not found: 99\"}\n") << e9.body;
+    auto eo = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":5})",
+                  "application/json", Authed());
+    EXPECT_EQ(eo.status, 400) << eo.body;
+    EXPECT_EQ(eo.body, "{\"error\":\"entry_edit must be an object\"}\n")
+        << eo.body;
+    // Member type faults wear the QUALIFIED label (the decode wraps
+    // the getters' flat text at the call site).
+    auto ew = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{"id":"x"}})",
+                  "application/json", Authed());
+    EXPECT_EQ(ew.status, 400) << ew.body;
+    EXPECT_EQ(ew.body,
+              "{\"error\":\"entry_edit.id must be an integer\"}\n")
+        << ew.body;
+    auto es = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{"text":7}})",
+                  "application/json", Authed());
+    EXPECT_EQ(es.status, 400) << es.body;
+    EXPECT_EQ(es.body,
+              "{\"error\":\"entry_edit.text must be a string\"}\n")
+        << es.body;
+}
+
+TEST_F(ApiTest, PatchConflictCarriesCurrentNote) {
+    const std::string id = CreateNote("buy milk");
+    auto CurrentBase = [&]() {
+        auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        EXPECT_EQ(g.status, 200) << g.body;
+        return nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    };
+
+    // A stale base_modified answers 409 WITH THE FULL CURRENT NOTE (no
+    // error envelope): the client merges from it (DESIGN.md 5.7).
+    auto r = Req("PATCH", "/v1/notes/" + id,
+                 R"({"base_modified":"2020-01-01T00:00:00Z","state":"todo"})",
+                 "application/json", Authed());
+    ASSERT_EQ(r.status, 409) << r.body;
+    auto note = nlohmann::json::parse(r.body);  // throws if enveloped
+    EXPECT_EQ(note["id"], id) << r.body;
+    EXPECT_EQ(note["state"], "inbox") << r.body;
+    EXPECT_EQ(note.contains("error"), false) << r.body;
+
+    // The correct base then succeeds: the conflict was the stamp, not
+    // the note.
+    auto ok = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","state":"todo"})",
+                  "application/json", Authed());
+    EXPECT_EQ(ok.status, 200) << ok.body;
+    EXPECT_EQ(nlohmann::json::parse(ok.body)["state"], "todo") << ok.body;
+}
+
+TEST_F(ApiTest, DeleteRouteE2E) {
+    const std::string id = CreateNote("gone soon");
+
+    // Happy path: 200 echoing the REQUESTED id.
+    auto r = Req("DELETE", "/v1/notes/" + id, "", "", Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    EXPECT_EQ(r.body, "{\"id\":\"" + id + "\"}\n") << r.body;
+    EXPECT_FALSE(fs::exists(dir_ / (id + ".json")));
+
+    // The note is gone: GET and a second DELETE both answer 404.
+    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    EXPECT_EQ(g.status, 404) << g.body;
+    auto d2 = Req("DELETE", "/v1/notes/" + id, "", "", Authed());
+    EXPECT_EQ(d2.status, 404) << d2.body;
+    EXPECT_EQ(d2.body, "{\"error\":\"note not found\"}\n") << d2.body;
+}
+
+TEST_F(ApiTest, ReindexRouteE2E) {
+    const std::string a = CreateNote("alpha");
+    CreateNote("beta");
+
+    // The receipt counts the note files on disk.
+    auto r = Req("POST", "/v1/admin/reindex", "", "", Authed());
+    ASSERT_EQ(r.status, 200) << r.body;
+    EXPECT_EQ(r.body, "{\"reindexed\":2}\n") << r.body;
+
+    // Remove one note file underneath the store: the scan sees one.
+    ASSERT_TRUE(fs::remove(dir_ / (a + ".json")));
+    auto r2 = Req("POST", "/v1/admin/reindex", "", "", Authed());
+    EXPECT_EQ(r2.status, 200) << r2.body;
+    EXPECT_EQ(r2.body, "{\"reindexed\":1}\n") << r2.body;
+}
+
+TEST_F(ApiTest, MutationRoutesBehindAuth) {
+    // Every mutation rides the tier-2 auth gate: no header, 401 before
+    // the handler runs.
+    const std::string id = CreateNote("locked");
+    struct Case {
+        const char* name;
+        std::string method;
+        std::string path;
+    };
+    const Case cases[] = {
+        {"append", "POST", "/v1/notes/" + id + "/append"},
+        {"patch", "PATCH", "/v1/notes/" + id},
+        {"delete", "DELETE", "/v1/notes/" + id},
+        {"reindex", "POST", "/v1/admin/reindex"},
+    };
+    for (const auto& tc : cases) {
+        auto r = Req(tc.method, tc.path, "{}", "application/json", "");
+        EXPECT_EQ(r.status, 401) << tc.name << ": " << r.body;
+        EXPECT_EQ(r.body, "{\"error\":\"unauthorized\"}\n") << tc.name;
+    }
+    // The note survived the bounced delete.
+    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    EXPECT_EQ(g.status, 200) << g.body;
+}
+
+#undef CURRENT_BASE
+
 }  // namespace
 }  // namespace lucien::api

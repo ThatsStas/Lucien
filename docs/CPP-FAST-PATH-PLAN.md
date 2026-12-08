@@ -9,12 +9,15 @@ tag: lucien, cpp-port, fast-path-plan
 Written for Stas: a C++ developer who owns the system but does not read Go.
 Supersedes the parity regime of `CPP-PORT-PLAN.md` phases 4-6.
 
-Status (2026-12-09): S1 DONE. The parity layer is retired (codec, api/json
-and server.cc rewritten onto nlohmann and chrono; server.cc 2092 -> ~1080
-lines), the api and codec test suites rewritten to our contracts, and the
-triple gate is green (plain 14/14, ASan 10/10, TSan 14/14; api 22/22,
-codec 26/26; difftest passes as a semantic-equality gate). S2-S4 and the
-three feature reviews remain.
+Status (2026-12-09): S1 and S2 DONE. S1 retired the parity layer (codec,
+api/json and server.cc rewritten onto nlohmann and chrono; server.cc
+2092 -> ~1080 lines), the api and codec test suites rewritten to our
+contracts. S2 landed the mutation routes (append JSON + multipart audio,
+patch with the 409-conflict current-note body, delete, admin reindex)
+with the int64 priority carrier; the api suite stands at 29 tests. The
+triple gate is green after both slices (plain 14/14, ASan 10/10, TSan
+14/14; api 29/29, codec 26/26, store 89/89; difftest passes as a
+semantic-equality gate). S3-S4 and the three feature reviews remain.
 
 ## 0. Directive (2026-12-08, Stas)
 
@@ -115,9 +118,9 @@ old bytes forever.
 1. **S1 slimming** (one session): DONE 2026-12-09. Parity layer retired
    per section 3, api tests rewritten to our contracts, error envelope
    texts redefined. Triple bazel gate green.
-2. **S2 remaining routes** (half session): append (text+audio), patch
-   (incl. 409 conflict with current note), delete, reindex. Thin now:
-   nlohmann decode + already-ported store calls. Gate: triple gate.
+2. **S2 remaining routes**: DONE 2026-12-09. append (text+audio), patch
+   (incl. 409 conflict with the current note), delete, reindex. Thin:
+   nlohmann decode + already-ported store calls. Triple gate green.
 3. **FEATURE REVIEW 1**: the whole API surface, one fresh reviewer,
    feature-level brief. Fix findings, re-gate.
 4. **S3 worker pipeline** (one session): chain runner, whisper adapter,

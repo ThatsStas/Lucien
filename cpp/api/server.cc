@@ -886,11 +886,351 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res,
     }
 }
 
+// ---- the mutation routes: append, patch, delete, reindex --------------------
+//
+// OUR contracts (fast-path plan): the same decode boundary as create
+// (strict RFC 8259, unknown members ignored, duplicate keys last-wins),
+// the same envelope texts, success answers the FULL note JSON compact.
+// A stale patch answers 409 with the full CURRENT note and no envelope
+// (DESIGN.md 5.7: the client merges from it).
+
+// Append's JSON decode: only "text" participates (unknown members are
+// ignored per the create contract); absent reads as not provided.
+std::expected<std::optional<std::string>, std::string> DecodeAppendJSON(
+    std::string_view body) {
+    nlohmann::json doc;
+    try {
+        doc = nlohmann::json::parse(body);
+    } catch (const nlohmann::json::exception&) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
+    if (!doc.is_object()) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
+    return GetOptStringField(doc, "text");
+}
+
+// The append route's JSON path: decode, require text, append. The blank
+// gate lives in the store (it runs before the note lookup, so a blank
+// append to a missing note answers the blank text, matching the store's
+// observable order).
+void AppendJSON(const httplib::Request& req, httplib::Response& res,
+                const std::string& id, store::Store& store,
+                const std::shared_ptr<log::Logger>& logger) {
+    if (req.body.size() > kMaxJSONBody) {
+        JsonErr(res, 400, "request body too large");
+        return;
+    }
+    auto decoded = DecodeAppendJSON(req.body);
+    if (!decoded) {
+        JsonErr(res, 400, decoded.error());
+        return;
+    }
+    if (!*decoded) {
+        JsonErr(res, 400, "text is required");
+        return;
+    }
+    auto appended = store.AppendText(id, **decoded);
+    if (!appended) {
+        StoreErr(res, logger, appended.error());
+        return;
+    }
+    JsonOut(res, 200, SerializeNoteCompact(*appended));
+}
+
+// The append route's multipart path: the file part is required, sized
+// against max_upload (413) and extension-whitelisted (415) BEFORE the
+// store call — the whitelist gates ahead of the note lookup, so a bad
+// extension on a missing note still answers 415 (the AppendText path
+// answers 404 there instead; the asymmetry is the store's, pinned by
+// the tests).
+void AppendAudio(const httplib::Request& req, httplib::Response& res,
+                 const std::string& id, store::Store& store,
+                 int64_t max_upload,
+                 const std::shared_ptr<log::Logger>& logger) {
+    const auto file_it = req.form.files.find("file");
+    if (file_it == req.form.files.end()) {
+        JsonErr(res, 400, "file field is required");
+        return;
+    }
+    const auto& file = file_it->second;
+    if (static_cast<int64_t>(file.content.size()) > max_upload) {
+        JsonErr(res, 413, "file too large");
+        return;
+    }
+    const std::string ext = NormalizeAudioExt(file.filename);
+    if (!store::SupportedAudioExt(ext)) {
+        JsonErr(res, 415, "unsupported audio format ." + ext);
+        return;
+    }
+    std::vector<std::byte> audio;
+    audio.reserve(file.content.size());
+    for (const char c : file.content) {
+        audio.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
+    }
+    auto appended = store.AppendAudio(id, audio, ext);
+    if (!appended) {
+        StoreErr(res, logger, appended.error());
+        return;
+    }
+    JsonOut(res, 200, SerializeNoteCompact(*appended));
+}
+
+// The append route's Content-Type PREFIX switch, same texts as create.
+void HandleAppend(const httplib::Request& req, httplib::Response& res,
+                  const std::string& id, store::Store& store,
+                  int64_t max_upload,
+                  const std::shared_ptr<log::Logger>& logger) {
+    const std::string ct = req.get_header_value("Content-Type");
+    if (ct.rfind("multipart/form-data", 0) == 0) {
+        AppendAudio(req, res, id, store, max_upload, logger);
+    } else if (ct.rfind("application/json", 0) == 0) {
+        AppendJSON(req, res, id, store, logger);
+    } else {
+        JsonErr(res, 415, "application/json or multipart/form-data required");
+    }
+}
+
+// patchJSONReq (OUR contract): the patch surface. base_modified is the
+// optimistic-concurrency stamp and REQUIRED. The nullable timestamps
+// distinguish three states: absent (leave alone), null (clear), string
+// (set, parsed later). entry_edit members decode as zero when absent
+// (the struct-zero rule), wrong types answer per-field texts.
+struct PatchJsonReq {
+    std::optional<std::string> base_modified;
+    std::optional<std::string> state;
+    bool has_tags = false;
+    nlohmann::json tags;
+    std::optional<long long> priority;
+    bool set_remind_at = false;
+    std::optional<std::string> remind_at;
+    bool set_defer_until = false;
+    std::optional<std::string> defer_until;
+    bool has_entry_edit = false;
+    long long entry_edit_id = 0;
+    std::string entry_edit_text;
+};
+
+std::expected<PatchJsonReq, std::string> DecodePatchJSON(
+    std::string_view body) {
+    PatchJsonReq req;
+    nlohmann::json doc;
+    try {
+        doc = nlohmann::json::parse(body);
+    } catch (const nlohmann::json::exception&) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
+    if (!doc.is_object()) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
+    auto base = GetOptStringField(doc, "base_modified");
+    if (!base) return std::unexpected(base.error());
+    req.base_modified = *base;
+    auto state = GetOptStringField(doc, "state");
+    if (!state) return std::unexpected(state.error());
+    req.state = *state;
+    if (const auto it = doc.find("tags"); it != doc.end() && !it->is_null()) {
+        req.has_tags = true;
+        req.tags = *it;
+    }
+    auto priority = GetOptIntField(doc, "priority");
+    if (!priority) return std::unexpected(priority.error());
+    req.priority = *priority;
+    // Nullable timestamps: PRESENT engages the setter; null clears, a
+    // string carries the value, anything else is a type fault.
+    if (const auto it = doc.find("remind_at"); it != doc.end()) {
+        req.set_remind_at = true;
+        if (it->is_null()) {
+            // Cleared: remind_at stays disengaged.
+        } else if (it->is_string()) {
+            req.remind_at = it->get<std::string>();
+        } else {
+            return std::unexpected(
+                std::string("remind_at must be a string or null"));
+        }
+    }
+    if (const auto it = doc.find("defer_until"); it != doc.end()) {
+        req.set_defer_until = true;
+        if (it->is_null()) {
+            // Cleared: defer_until stays disengaged.
+        } else if (it->is_string()) {
+            req.defer_until = it->get<std::string>();
+        } else {
+            return std::unexpected(
+                std::string("defer_until must be a string or null"));
+        }
+    }
+    if (const auto it = doc.find("entry_edit");
+        it != doc.end() && !it->is_null()) {
+        req.has_entry_edit = true;
+        if (!it->is_object()) {
+            return std::unexpected(std::string("entry_edit must be an object"));
+        }
+        // Bare keys inside the inner object; the getters' flat find
+        // never matches a dotted name. The qualified label is wrapped
+        // back on at the call site so the error texts stay
+        // "entry_edit.id must be an integer" / "entry_edit.text must
+        // be a string".
+        auto eid = GetOptIntField(*it, "id");
+        if (!eid) {
+            return std::unexpected(std::string("entry_edit.") + eid.error());
+        }
+        req.entry_edit_id = eid->value_or(0);
+        auto etext = GetOptStringField(*it, "text");
+        if (!etext) {
+            return std::unexpected(
+                std::string("entry_edit.") + etext.error());
+        }
+        req.entry_edit_text = etext->value_or(std::string());
+    }
+    return req;
+}
+
+// The patch route: decode, require and parse the base stamp, translate
+// the fields into the store's Patch (the priority carrier is int64, so
+// out-of-int32 literals travel to the store's range text), then Edit.
+// Stale answers 409 with the full current note and a debug line naming
+// the loser; other store errors ride storeErr; success answers the note.
+void HandlePatch(const httplib::Request& req, httplib::Response& res,
+                 const std::string& id, store::Store& store,
+                 const std::shared_ptr<log::Logger>& logger) {
+    if (req.body.size() > kMaxJSONBody) {
+        JsonErr(res, 400, "request body too large");
+        return;
+    }
+    auto decoded = DecodePatchJSON(req.body);
+    if (!decoded) {
+        JsonErr(res, 400, decoded.error());
+        return;
+    }
+    const PatchJsonReq& jr = *decoded;
+    if (!jr.base_modified) {
+        JsonErr(res, 400, "base_modified is required");
+        return;
+    }
+    auto base = store::ParseTimestamp(*jr.base_modified);
+    if (!base) {
+        JsonErr(res, 400, "base_modified must be ISO 8601");
+        return;
+    }
+    store::Patch p;
+    if (jr.state) {
+        p.state = *jr.state;
+    }
+    if (jr.has_tags) {
+        auto tags = ParseTagsValue(jr.tags);
+        if (!tags) {
+            JsonErr(res, 400, tags.error());
+            return;
+        }
+        p.tags = std::move(*tags);
+    }
+    if (jr.priority) {
+        p.priority = *jr.priority;
+    }
+    if (jr.set_remind_at) {
+        p.set_remind_at = true;
+        if (jr.remind_at) {
+            auto t = store::ParseTimestamp(*jr.remind_at);
+            if (!t) {
+                JsonErr(res, 400, "remind_at must be ISO 8601");
+                return;
+            }
+            p.remind_at = *t;
+        }
+    }
+    if (jr.set_defer_until) {
+        p.set_defer_until = true;
+        if (jr.defer_until) {
+            auto t = store::ParseTimestamp(*jr.defer_until);
+            if (!t) {
+                JsonErr(res, 400, "defer_until must be ISO 8601");
+                return;
+            }
+            p.defer_until = *t;
+        }
+    }
+    if (jr.has_entry_edit) {
+        p.entry_edit =
+            store::EntryEdit{jr.entry_edit_id, jr.entry_edit_text};
+    }
+    auto edited = store.Edit(id, p, *base);
+    if (!edited) {
+        const store::StoreError& err = edited.error();
+        if (err.kind == store::StoreErrorKind::Stale && err.context) {
+            // 409 + the full current note (no envelope): the client
+            // merges from it. The debug line names the loser: which
+            // note, what base the client claimed, what the store holds.
+            logger->Log(log::Level::Debug,
+                        "patch conflict id=" + id +
+                            " client_base_modified=" + *jr.base_modified +
+                            " current_modified=" +
+                            store::FormatTimestamp(err.context->modified));
+            JsonOut(res, 409, SerializeNoteCompact(*err.context));
+            return;
+        }
+        StoreErr(res, logger, err);
+        return;
+    }
+    JsonOut(res, 200, SerializeNoteCompact(*edited));
+}
+
+// The delete route: trash the note, echo the REQUESTED id (the path's
+// suffix, not any canonicalisation the store might do).
+void HandleDelete(const httplib::Request&, httplib::Response& res,
+                  const std::string& id, store::Store& store,
+                  const std::shared_ptr<log::Logger>& logger) {
+    auto deleted = store.Delete(id);
+    if (!deleted) {
+        StoreErr(res, logger, deleted.error());
+        return;
+    }
+    JsonOut(res, 200, R"({"id":)" + JsonQuoted(id) + "}");
+}
+
+// The admin reindex route: scan the note files, rebuild the index,
+// answer the receipt. Unreadable files warn and are skipped (the scan
+// continues with what it could read); an index failure answers 500.
+void HandleReindex(httplib::Response& res, store::Store& store,
+                   index::Index& idx,
+                   const std::shared_ptr<log::Logger>& logger) {
+    std::vector<domain::Note> notes;
+    auto all = store.All();
+    if (!all) {
+        logger->Log(log::Level::Warn,
+                    "reindex skipped unreadable files err=" +
+                        all.error().message);
+    } else {
+        notes = std::move(all->notes);
+        if (!all->errors.empty()) {
+            std::string joined;
+            for (const auto& e : all->errors) {
+                if (!joined.empty()) {
+                    joined += "; ";
+                }
+                joined += e;
+            }
+            logger->Log(log::Level::Warn,
+                        "reindex skipped unreadable files err=" + joined);
+        }
+    }
+    auto n = idx.Reindex(notes);
+    if (!n) {
+        logger->Log(log::Level::Error, "reindex err=" + n.error().message);
+        JsonErr(res, 500, "reindex failed");
+        return;
+    }
+    logger->Log(log::Level::Info,
+                "reindex complete scanned=" + std::to_string(notes.size()) +
+                    " reindexed=" + std::to_string(*n));
+    JsonOut(res, 200, R"({"reindexed":)" + std::to_string(*n) + "}");
+}
+
 }  // namespace
 
 struct Server::Impl {
-    store::Store* store = nullptr;   // consumed by slices 4.2-4.5
-    index::Index* idx = nullptr;     // consumed by slices 4.2-4.5
+    store::Store* store = nullptr;
+    index::Index* idx = nullptr;
     std::vector<config::Client> clients;
     int64_t max_upload = 0;          // server.go:38's maxUpload
     std::shared_ptr<log::Logger> log;
@@ -986,17 +1326,16 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
              }));
 
     // server.go:78-79's default arm: unknown /v1/ routes answer the
-    // JSON 404. Slices 4.3-4.5 grow the dispatch into the remaining
-    // arms (create, append, patch, delete, reindex).
+    // JSON 404. The dispatch below carries every arm of the Go switch.
     const auto dispatch_default =
         [](const httplib::Request&, httplib::Response& res) {
             JsonErr(res, 404, "not found");
         };
 
-    // server.go:60-82's dispatch: the method+path arms, grown slice by
-    // slice (4.2 lands the read routes). Dispatch stays UNIFORM — one
-    // handler per method tier — so matched_route stays the tier pattern
-    // for the auth gate, which keys on it literally.
+    // server.go:60-82's dispatch: the method+path arms, all nine of
+    // them. Dispatch stays UNIFORM — one handler per method tier — so
+    // matched_route stays the tier pattern for the auth gate, which
+    // keys on it literally.
     store::Store* const store_p = impl_->store;
     index::Index* const idx_p = impl_->idx;
     const int64_t max_upload = impl_->max_upload;
@@ -1006,6 +1345,29 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
             // server.go:62-63: the FIRST switch case — POST /v1/notes.
             if (req.method == "POST" && req.path == "/v1/notes") {
                 HandleCreate(req, res, *store_p, max_upload, logger);
+                return;
+            }
+            // The append arm: POST under /v1/notes/ carrying the
+            // /append suffix. The id is the middle; Go's TrimSuffix
+            // leaves "append" itself intact when the suffix overlaps
+            // the prefix (POST /v1/notes/append -> id "append" -> the
+            // store's ULID gate answers 404), and an empty middle stays
+            // empty. Mirrored exactly, corner for corner.
+            if (req.method == "POST" &&
+                req.path.rfind("/v1/notes/", 0) == 0 &&
+                req.path.size() >= 7 &&
+                req.path.compare(req.path.size() - 7, 7, "/append") == 0) {
+                std::string rest = req.path.substr(10);
+                if (rest.size() >= 7 &&
+                    rest.compare(rest.size() - 7, 7, "/append") == 0) {
+                    rest.resize(rest.size() - 7);
+                }
+                HandleAppend(req, res, rest, *store_p, max_upload, logger);
+                return;
+            }
+            // The admin reindex route.
+            if (req.method == "POST" && req.path == "/v1/admin/reindex") {
+                HandleReindex(res, *store_p, *idx_p, logger);
                 return;
             }
             if (req.method == "GET") {
@@ -1025,6 +1387,19 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
                     HandleGet(req.path.substr(10), res, *store_p, logger);
                     return;
                 }
+            }
+            // The patch and delete arms: any suffix under /v1/notes/
+            // (empty and slashed ids included — the store's ULID gate
+            // answers them 404, exactly as the GET arm's does).
+            if (req.method == "PATCH" &&
+                req.path.rfind("/v1/notes/", 0) == 0) {
+                HandlePatch(req, res, req.path.substr(10), *store_p, logger);
+                return;
+            }
+            if (req.method == "DELETE" &&
+                req.path.rfind("/v1/notes/", 0) == 0) {
+                HandleDelete(req, res, req.path.substr(10), *store_p, logger);
+                return;
             }
             JsonErr(res, 404, "not found");
         };
