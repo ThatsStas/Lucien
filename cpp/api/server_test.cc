@@ -27,6 +27,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -172,11 +173,13 @@ class ApiTest : public ::testing::Test {
 
     // The Go env.req counterpart (api_test.go:91-117): method, path,
     // body, content type and the FULL Authorization header value
-    // ("" sends no header at all).
+    // ("" sends no header at all). port_override aims at a second
+    // server spun up inside a test (0 = the fixture's port_).
     Resp Req(const std::string& method, const std::string& path,
              const std::string& body = "", const std::string& ctype = "",
-             const std::string& authorization = "") {
-        httplib::Client cli("127.0.0.1", port_);
+             const std::string& authorization = "", int port_override = 0) {
+        httplib::Client cli("127.0.0.1", port_override > 0 ? port_override
+                                                           : port_);
         httplib::Headers headers;
         if (!ctype.empty()) {
             headers.emplace("Content-Type", ctype);
@@ -841,6 +844,342 @@ TEST_F(ApiTest, GetCorruptNoteAnswers500) {
     EXPECT_NE(logger_->Dump().find("ERROR corrupt note file"),
               std::string::npos)
         << logger_->Dump();
+}
+
+// ---- slice 4.3: the create routes ------------------------------------------
+
+// Hand-assembled multipart body mirroring Go's multipart.Writer shape
+// (system/api_test.go:136-148): the file part carries
+// Content-Type: application/octet-stream (CreateFormFile's default),
+// field parts carry none, and the closing boundary terminates. Binary
+// file content travels inside std::string safely.
+struct MpFile {
+    std::string filename;
+    std::string content;
+};
+
+const std::string kMpBoundary = "----lucienboundary42";
+
+// Assembled to match Go's multipart.Writer BYTE FOR BYTE (probe-verified
+// against go1.27): the opening "--B\r\n", then each part as
+// headers + "\r\n\r\n" + content, consecutive parts separated by
+// "\r\n--B\r\n" (the CRLF terminates the previous part's content), and
+// the body ends with the closing "\r\n--B--\r\n" whose own CRLF
+// terminates the LAST part. A stray "\r\n--B\r\n" delimiter before the
+// closing is fatal: httplib's FormDataParser consumes the last real
+// delimiter, reads the leftover CRLF as the start of another part, and
+// tries to parse "--B--" as a header line (no colon), so is_valid_ goes
+// false and the library answers a bare 400 before the handler runs.
+std::string MultipartBody(
+    const std::optional<MpFile>& file,
+    const std::vector<std::pair<std::string, std::string>>& fields) {
+    std::string body;
+    const auto add_part = [&](const std::string& part) {
+        body += (body.empty() ? "--" : "\r\n--") + kMpBoundary + "\r\n";
+        body += part;
+    };
+    if (file) {
+        add_part("Content-Disposition: form-data; name=\"file\"; filename=\"" +
+                 file->filename + "\"\r\n"
+                 "Content-Type: application/octet-stream\r\n\r\n" +
+                 file->content);
+    }
+    for (const auto& [k, v] : fields) {
+        add_part("Content-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" +
+                 v);
+    }
+    body += "\r\n--" + kMpBoundary + "--\r\n";
+    return body;
+}
+
+std::string MpContentType() {
+    return "multipart/form-data; boundary=" + kMpBoundary;
+}
+
+// Port of TestCreateTextNoteE2E (system/api_test.go:258-310): the JSON
+// create writes the note file (state inbox, one text entry id 1), makes
+// exactly one commit naming the note (DESIGN.md 10), and surfaces in the
+// list projection with the text chain's first step.
+TEST_F(ApiTest, CreateTextNoteE2E) {
+    auto r = Req("POST", "/v1/notes",
+                 "{\"text\":\"buy milk\",\"tags\":[{\"name\":\"errand\",\"by\":\"human\"}]}",
+                 "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+    const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+    ASSERT_FALSE(obj.is_discarded()) << r.body;
+    ASSERT_TRUE(obj.contains("id") && obj["id"].is_string()) << r.body;
+    const std::string id = obj["id"].get<std::string>();
+    ASSERT_FALSE(id.empty()) << r.body;
+
+    // The note file on disk is the truth check (never the API).
+    const fs::path note_path = dir_ / (id + ".json");
+    ASSERT_TRUE(fs::exists(note_path)) << id;
+    std::ifstream f(note_path);
+    const auto note = nlohmann::ordered_json::parse(f, nullptr, false);
+    ASSERT_FALSE(note.is_discarded());
+    ASSERT_TRUE(note.contains("state") && note["state"].is_string());
+    EXPECT_EQ(note["state"].get<std::string>(), "inbox");
+    ASSERT_TRUE(note.contains("entries") && note["entries"].is_array());
+    ASSERT_EQ(note["entries"].size(), 1u);
+    ASSERT_TRUE(note["entries"][0].contains("kind") &&
+                note["entries"][0]["kind"].is_string());
+    ASSERT_TRUE(note["entries"][0].contains("id") &&
+                note["entries"][0]["id"].is_number_integer());
+    EXPECT_EQ(note["entries"][0]["kind"].get<std::string>(), "text");
+    EXPECT_EQ(note["entries"][0]["id"].get<int>(), 1);
+
+    // One commit naming the note (DESIGN.md 10).
+    int named = 0;
+    for (const auto& c : vcs_.Commits()) {
+        if (c.message == "add note " + id) {
+            ++named;
+        }
+    }
+    EXPECT_EQ(named, 1);
+
+    // Summary in the list projection (DESIGN.md 5).
+    auto lr = Req("GET", "/v1/notes", "", "", Authed());
+    ASSERT_EQ(lr.status, 200) << lr.body;
+    const auto list = nlohmann::ordered_json::parse(lr.body, nullptr, false);
+    ASSERT_FALSE(list.is_discarded()) << lr.body;
+    ASSERT_TRUE(list.contains("total") && list["total"].is_number_integer())
+        << lr.body;
+    EXPECT_EQ(list["total"].get<int>(), 1) << lr.body;
+    ASSERT_TRUE(list.contains("notes") && list["notes"].is_array());
+    ASSERT_EQ(list["notes"].size(), 1u) << lr.body;
+    const auto& sum = list["notes"][0];
+    ASSERT_TRUE(sum.contains("id") && sum["id"].is_string());
+    ASSERT_TRUE(sum.contains("snippet") && sum["snippet"].is_string());
+    ASSERT_TRUE(sum.contains("state") && sum["state"].is_string());
+    EXPECT_EQ(sum["id"].get<std::string>(), id);
+    EXPECT_EQ(sum["snippet"].get<std::string>(), "buy milk");
+    EXPECT_EQ(sum["state"].get<std::string>(), "inbox");
+    ASSERT_TRUE(sum.contains("tags") && sum["tags"].is_array());
+    ASSERT_EQ(sum["tags"].size(), 1u);
+    ASSERT_TRUE(sum["tags"][0].contains("name") &&
+                sum["tags"][0]["name"].is_string());
+    EXPECT_EQ(sum["tags"][0]["name"].get<std::string>(), "errand");
+    ASSERT_TRUE(sum.contains("source") && sum["source"].contains("kind"));
+    ASSERT_TRUE(sum.contains("processing") && sum["processing"].is_object());
+    ASSERT_TRUE(sum["processing"].contains("step") &&
+                sum["processing"]["step"].is_string());
+    EXPECT_EQ(sum["processing"]["step"].get<std::string>(), "tag");
+}
+
+// Port of TestCreateValidation (system/api_test.go:312-338) with the
+// exact envelopes pinned: the nine ported JSON cases answer 400 with
+// the handler-owned texts (decode errors probe-verified against
+// go1.27, url rejection, text required, time parsing) or the store's
+// validation texts through storeErr's default arm; three port-driven
+// pins (duplicate-key type offender, duplicate priority float,
+// compound state+priority offender) extend the battery to twelve;
+// a foreign Content-Type answers 415 from the prefix switch's
+// default arm.
+TEST_F(ApiTest, CreateValidationBattery) {
+    struct Case {
+        const char* name;
+        const char* body;
+        const char* envelope;
+    };
+    const Case cases[] = {
+        {"empty object", "{}", "{\"error\":\"text is required\"}\n"},
+        {"blank text", "{\"text\":\"   \"}",
+         "{\"error\":\"text is required\"}\n"},
+        {"bad state", "{\"text\":\"x\",\"state\":\"bogus\"}",
+         "{\"error\":\"invalid state \\\"bogus\\\"\"}\n"},
+        {"priority too high", "{\"text\":\"x\",\"priority\":99}",
+         "{\"error\":\"priority 99 outside -20..19\"}\n"},
+        {"bad tag by",
+         "{\"text\":\"x\",\"tags\":[{\"name\":\"a\",\"by\":\"robot\"}]}",
+         "{\"error\":\"tag \\\"a\\\" has invalid by \\\"robot\\\"\"}\n"},
+        {"bad remind_at", "{\"text\":\"x\",\"remind_at\":\"yesterday\"}",
+         "{\"error\":\"remind_at must be ISO 8601\"}\n"},
+        {"malformed json", "{\"text\":",
+         "{\"error\":\"invalid JSON body: unexpected EOF\"}\n"},
+        {"url is phase 2", "{\"url\":\"https://example.com\"}",
+         "{\"error\":\"url notes arrive with the link pipeline (phase 2)\"}\n"},
+        {"unknown field", "{\"text\":\"x\",\"bogus\":1}",
+         "{\"error\":\"invalid JSON body: json: unknown field \\\"bogus\\\"\"}\n"},
+        // Duplicate keys: Go's decoder is sequential and errors on the
+        // FIRST offending member; the later "repair" never gets heard
+        // (probe-verified against go1.27).
+        {"dup type offender", "{\"text\":5,\"text\":\"buy milk\"}",
+         "{\"error\":\"invalid JSON body: json: cannot unmarshal number into Go struct field createJSONReq.text of type string\"}\n"},
+        {"dup priority float", "{\"text\":\"x\",\"priority\":1.5,\"priority\":3}",
+         "{\"error\":\"invalid JSON body: json: cannot unmarshal number 1.5 into Go struct field createJSONReq.priority of type int\"}\n"},
+        // Compound offender: the store validates state BEFORE priority
+        // (note.go:139-151), so the state text surfaces even though the
+        // priority is outside the port's int32 carrier.
+        {"compound state+priority",
+         "{\"text\":\"x\",\"state\":\"bogus\",\"priority\":5000000000}",
+         "{\"error\":\"invalid state \\\"bogus\\\"\"}\n"},
+    };
+    for (const auto& tc : cases) {
+        auto r =
+            Req("POST", "/v1/notes", tc.body, "application/json", Authed());
+        EXPECT_EQ(r.status, 400) << tc.name << ": " << r.body;
+        EXPECT_EQ(r.body, tc.envelope) << tc.name;
+    }
+    // Foreign content type.
+    auto r = Req("POST", "/v1/notes", "text=hi", "text/plain", Authed());
+    EXPECT_EQ(r.status, 415) << r.body;
+    EXPECT_EQ(
+        r.body,
+        "{\"error\":\"application/json or multipart/form-data required\"}\n")
+        << r.body;
+}
+
+// Pins the lax-input classes Go's decoder accepts and the port's
+// sanitizer must repair (all probe-verified against go1.27): duplicate
+// keys resolve last-wins, ill-formed UTF-8 inside strings is
+// substituted one U+FFFD per invalid byte, and unpaired surrogate
+// escapes become U+FFFD. All three answer 201 where a strict parser
+// would answer 400.
+TEST_F(ApiTest, CreateLaxInputAcceptance) {
+    // Duplicate keys: the LAST occurrence wins.
+    auto r = Req("POST", "/v1/notes", "{\"text\":\"\",\"text\":\"x\"}",
+                 "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+
+    // Ill-formed UTF-8 inside a string: repaired per invalid byte.
+    // (Split literal: a hex escape would eat the following 'b'.)
+    r = Req("POST", "/v1/notes", "{\"text\":\"a\xff" "b\"}",
+            "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+
+    // Unpaired surrogate escape: becomes U+FFFD.
+    r = Req("POST", "/v1/notes", "{\"text\":\"\\ud800\"}",
+            "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+}
+
+// Port-driven pin (the Go suite lacks it): a JSON body over the 1 MB
+// decode cap answers the 400 ENVELOPE, not 413 — Go's MaxBytesReader
+// surfaces as a decode error under the nil ResponseWriter (probe:
+// "invalid JSON body: http: request body too large"), and the port's
+// post-buffer per-route cap reproduces that.
+TEST_F(ApiTest, CreateOversizeJSONAnswers400Envelope) {
+    const std::string body = "{\"text\":\"" + std::string(1100000, 'x') + "\"}";
+    auto r = Req("POST", "/v1/notes", body, "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(
+        r.body,
+        "{\"error\":\"invalid JSON body: http: request body too large\"}\n")
+        << r.body;
+}
+
+// Port of TestCreateAudioNote (system/api_test.go:340-358): the
+// multipart create writes the audio buffer beside the note file, parks
+// the transcription step as pending, and commits once naming the note.
+TEST_F(ApiTest, CreateAudioNote) {
+    std::string audio;
+    for (int i = 0; i < 64; ++i) {
+        audio += static_cast<char>('A' + (i % 26));  // fake audio bytes
+    }
+    auto r = Req("POST", "/v1/notes",
+                 MultipartBody(MpFile{"voice.m4a", audio}, {}),
+                 MpContentType(), Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+    const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
+    ASSERT_FALSE(obj.is_discarded()) << r.body;
+    ASSERT_TRUE(obj.contains("id") && obj["id"].is_string()) << r.body;
+    const std::string id = obj["id"].get<std::string>();
+    ASSERT_FALSE(id.empty());
+
+    ASSERT_TRUE(fs::exists(dir_ / (id + ".1.m4a"))) << "audio buffer missing";
+    std::ifstream f(dir_ / (id + ".json"));
+    const auto note = nlohmann::ordered_json::parse(f, nullptr, false);
+    ASSERT_FALSE(note.is_discarded());
+    ASSERT_TRUE(note.contains("processing") && note["processing"].is_object());
+    ASSERT_TRUE(note["processing"].contains("step") &&
+                note["processing"]["step"].is_string());
+    ASSERT_TRUE(note["processing"].contains("status") &&
+                note["processing"]["status"].is_string());
+    EXPECT_EQ(note["processing"]["step"].get<std::string>(), "transcribe");
+    EXPECT_EQ(note["processing"]["status"].get<std::string>(), "pending");
+
+    int named = 0;
+    for (const auto& c : vcs_.Commits()) {
+        if (c.message == "add note " + id) {
+            ++named;
+        }
+    }
+    EXPECT_EQ(named, 1);
+}
+
+// Port of TestAudioErrors (system/api_test.go:360-379) against a
+// max_upload_mb=1 server, PLUS the port-driven priority pin (Go covers
+// the multipart path only indirectly): unsupported extension 415,
+// missing file part 400, oversize file 413, no partial state left
+// behind, and a non-integer priority field 400 on the main server.
+TEST_F(ApiTest, CreateAudioErrors) {
+    // A second server sharing the store/index but capped at 1 MB.
+    config::Config cfg;
+    cfg.clients = {config::Client{"phone", TokenHash()}};
+    cfg.max_upload_mb = 1;
+    Server srv(*store_, *idx_, cfg, logger_);
+    auto rt = srv.BuildRouter();
+    const int port2 = rt->bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port2, 0);
+    std::thread t([&] { rt->listen_after_bind(); });
+    rt->wait_until_ready();
+
+    auto Post = [&](const std::optional<MpFile>& file,
+                    const std::vector<std::pair<std::string, std::string>>&
+                        fields) {
+        return Req("POST", "/v1/notes", MultipartBody(file, fields),
+                   MpContentType(), Authed(), port2);
+    };
+
+    // Unsupported extension.
+    auto r = Post(MpFile{"notes.txt", "hello"}, {});
+    EXPECT_EQ(r.status, 415) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"unsupported audio format .txt\"}\n")
+        << r.body;
+
+    // No file part at all (the Go helper omits it for an empty name).
+    r = Post(std::nullopt, {{"state", "inbox"}});
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"file field is required\"}\n") << r.body;
+
+    // Oversize file: 1,250,000 bytes against the 1 MB cap.
+    const std::string huge(1250000, 'x');
+    r = Post(MpFile{"big.m4a", huge}, {});
+    EXPECT_EQ(r.status, 413) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"file too large\"}\n") << r.body;
+
+    // The rejected uploads left no note files behind.
+    for (const auto& e : fs::directory_iterator(dir_)) {
+        const std::string name = e.path().filename().string();
+        EXPECT_FALSE(name.ends_with(".m4a") || name.ends_with(".txt"))
+            << "partial state after rejection: " << name;
+    }
+
+    rt->stop();
+    t.join();
+
+    // Port-driven pin on the main (5 MB) server: a non-integer priority
+    // field answers 400 before any note is written.
+    const std::string audio(16, 'z');
+    auto r2 = Req("POST", "/v1/notes",
+                  MultipartBody(MpFile{"voice.m4a", audio},
+                                {{"priority", "abc"}}),
+                  MpContentType(), Authed());
+    EXPECT_EQ(r2.status, 400) << r2.body;
+    EXPECT_EQ(r2.body, "{\"error\":\"priority must be an integer\"}\n")
+        << r2.body;
+
+    // Compound offender on the audio path: invalid state AND priority
+    // outside the int32 carrier — the store checks state first, so the
+    // state text surfaces (note.go:139-151).
+    auto r3 = Req("POST", "/v1/notes",
+                  MultipartBody(MpFile{"voice.m4a", audio},
+                                {{"state", "bogus"},
+                                 {"priority", "5000000000"}}),
+                  MpContentType(), Authed());
+    EXPECT_EQ(r3.status, 400) << r3.body;
+    EXPECT_EQ(r3.body, "{\"error\":\"invalid state \\\"bogus\\\"\"}\n")
+        << r3.body;
 }
 
 }  // namespace

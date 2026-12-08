@@ -28,6 +28,8 @@ cc_library(
         "//store:store",
         "//third_party/httplib:httplib",
         "//third_party/sha256:sha256",
+        "@nlohmann_json//:json",  # PARSING only: the request-body decode
+                                  # (stack ruling; emission stays hand-rolled)
     ],
     visibility = ["//visibility:public"],
 )
