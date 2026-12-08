@@ -9,6 +9,8 @@ cc_library(
     srcs = ["config.cc"],
     hdrs = ["config.h"],
     deps = ["@tomlplusplus//:toml++"],
+    # The api package (slice 4.x) reads Config to build the server.
+    visibility = ["//visibility:public"],
 )
 
 cc_test(

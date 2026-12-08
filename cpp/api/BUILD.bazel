@@ -1,0 +1,49 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Phase 4: the HTTP layer (DESIGN.md 5), counterpart of internal/api.
+# The httplib header stays hidden behind the pimpl in server.cc; the
+# vendored bare header lives at //third_party/httplib (see its
+# PROVENANCE.md for the sourcing ruling).
+
+cc_library(
+    name = "api",
+    srcs = ["server.cc"],
+    hdrs = ["server.h"],
+    linkopts = ["-pthread"],  # httplib serves thread-per-connection
+    # httplib caps regex-route matching at 256 path characters by
+    # default; an overlong path then matches NO route (even the
+    # catch-all) and answers a bare 404 with no envelope and no access
+    # line. Raise the cap to the library's own request-URI limit (8192)
+    # so every accepted path routes. The define must be IDENTICAL on
+    # every target compiling httplib.h: the header's inline functions
+    # compile into each, and one value across all translation units
+    # keeps the behavior identical.
+    defines = ["CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH=8192"],
+    deps = [
+        "//config:config",
+        "//index:index",
+        "//log:log",
+        "//store:store",
+        "//third_party/httplib:httplib",
+        "//third_party/sha256:sha256",
+        "@nlohmann_json//:json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "server_test",
+    srcs = ["server_test.cc"],
+    linkopts = ["-pthread"],
+    defines = ["CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH=8192"],  # keep :api's value
+    deps = [
+        ":api",
+        "//config:config",
+        "//index:index",
+        "//log:log",
+        "//store:store",
+        "//third_party/sha256:sha256",
+        "//third_party/httplib:httplib",
+        "@googletest//:gtest_main",
+    ],
+)

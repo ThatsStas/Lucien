@@ -1,0 +1,14 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# Vendored cpp-httplib 0.67.0, bare single header. Deliberately bare:
+# no defines, no deps. Consumers that need compile-time knobs (the api
+# package raises CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH) define them on
+# THEIR OWN targets, identically across every target compiling the
+# header, so this package stays byte-transparent. See PROVENANCE.md.
+
+cc_library(
+    name = "httplib",
+    hdrs = ["httplib.h"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)
