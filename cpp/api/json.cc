@@ -1,14 +1,12 @@
-// The API's JSON emission seam (json.h). Every emitter here mirrors a Go
-// counterpart byte-for-byte: field order from the Go structs, escaping
-// from encoding/json with SetEscapeHTML(false) (probe-verified against
-// Go 1.27), timestamps through the store codec's FormatTimestamp (the
-// audited RFC3339 renderer).
+// The API's JSON emission seam (json.h): nlohmann renders every payload
+// under OUR contract (docs/CPP-FAST-PATH-PLAN.md): RFC 8259 escaping,
+// compact output. Field order is fixed by the schemas below; timestamps
+// ride the codec's FormatTimestamp (whole-second RFC 3339 UTC).
 
 #include "api/json.h"
 
-#include <chrono>
-#include <cstdint>
-#include <optional>
+#include <nlohmann/json.hpp>
+
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,268 +16,132 @@
 namespace lucien::api {
 namespace {
 
-constexpr char kHex[] = "0123456789abcdef";
+using oj = nlohmann::ordered_json;
 
-// Decodes one UTF-8 sequence at s[i] into cp; answers the sequence
-// length, or 0 for an invalid sequence (overlong, surrogate, truncated,
-// or out of range) -- Go's utf8.DecodeRuneInString rejects the same
-// shapes, and the encoder substitutes U+FFFD per invalid byte.
-std::size_t DecodeOneUtf8(std::string_view s, std::size_t i, uint32_t& cp) {
-    const unsigned char c0 = static_cast<unsigned char>(s[i]);
-    if (c0 < 0x80) {
-        cp = c0;
-        return 1;
-    }
-    unsigned tail = 0;
-    uint32_t base = 0;
-    if ((c0 & 0xE0) == 0xC0) {
-        tail = 1;
-        base = c0 & 0x1Fu;
-    } else if ((c0 & 0xF0) == 0xE0) {
-        tail = 2;
-        base = c0 & 0x0Fu;
-    } else if ((c0 & 0xF8) == 0xF0) {
-        tail = 3;
-        base = c0 & 0x07u;
-    } else {
-        return 0;
-    }
-    if (i + tail >= s.size()) {
-        return 0;
-    }
-    uint32_t r = base;
-    for (unsigned k = 1; k <= tail; ++k) {
-        const unsigned char ck = static_cast<unsigned char>(s[i + k]);
-        if ((ck & 0xC0) != 0x80) {
-            return 0;
-        }
-        r = (r << 6) | (ck & 0x3Fu);
-    }
-    // Overlong, surrogate and out-of-range rejection.
-    const uint32_t min_cp = (tail == 1) ? 0x80u : (tail == 2) ? 0x800u
-                                                              : 0x10000u;
-    if (r < min_cp || (r >= 0xD800 && r <= 0xDFFF) || r > 0x10FFFF) {
-        return 0;
-    }
-    cp = r;
-    return tail + 1;
+oj TagToJson(const domain::Tag& t) {
+    oj o = oj::object();
+    o["name"] = t.name;
+    o["by"] = t.by;
+    return o;
 }
 
-// ---- compact value renderers (the codec's Emit* twins, sans indent) ----
-
-std::string OptTimeValue(
-    const std::optional<std::chrono::system_clock::time_point>& t) {
-    if (!t) {
-        return "null";
-    }
-    return JsonQuoted(store::FormatTimestamp(*t));
+oj SourceToJson(const domain::Source& s) {
+    oj o = oj::object();
+    o["kind"] = s.kind;
+    o["url"] = s.url.has_value() ? oj(*s.url) : oj(nullptr);
+    return o;
 }
 
-std::string OptStringValue(const std::optional<std::string>& s) {
-    if (!s) {
-        return "null";
-    }
-    return JsonQuoted(*s);
+oj EntryToJson(const domain::Entry& e) {
+    oj o = oj::object();
+    o["id"] = e.id;
+    o["ts"] = store::FormatTimestamp(e.ts);
+    o["kind"] = e.kind;
+    o["text"] = e.text;
+    return o;
 }
 
-std::string EmitTag(const domain::Tag& t) {
-    return "{\"name\":" + JsonQuoted(t.name) + ",\"by\":" + JsonQuoted(t.by) +
-           "}";
+oj ProcessingToJson(const domain::Processing& pr) {
+    oj o = oj::object();
+    o["step"] = pr.step;
+    o["status"] = pr.status;
+    o["retry_count"] = pr.retry_count;
+    o["next_retry_at"] = pr.next_retry_at.has_value()
+                             ? oj(store::FormatTimestamp(*pr.next_retry_at))
+                             : oj(nullptr);
+    o["last_error"] =
+        pr.last_error.has_value() ? oj(*pr.last_error) : oj(nullptr);
+    return o;
 }
 
-std::string EmitSource(const domain::Source& s) {
-    return "{\"kind\":" + JsonQuoted(s.kind) + ",\"url\":" +
-           OptStringValue(s.url) + "}";
-}
-
-std::string EmitEntry(const domain::Entry& e) {
-    return "{\"id\":" + std::to_string(e.id) + ",\"ts\":" +
-           JsonQuoted(store::FormatTimestamp(e.ts)) + ",\"kind\":" +
-           JsonQuoted(e.kind) + ",\"text\":" + JsonQuoted(e.text) + "}";
-}
-
-std::string EmitProcessing(const domain::Processing& pr) {
-    return "{\"step\":" + JsonQuoted(pr.step) + ",\"status\":" +
-           JsonQuoted(pr.status) + ",\"retry_count\":" +
-           std::to_string(pr.retry_count) + ",\"next_retry_at\":" +
-           OptTimeValue(pr.next_retry_at) + ",\"last_error\":" +
-           OptStringValue(pr.last_error) + "}";
-}
-
-std::string EmitDedup(const domain::Dedup& dd) {
-    std::string out = "{\"url_hash\":" + OptStringValue(dd.url_hash) +
-                      ",\"content_hash\":" + JsonQuoted(dd.content_hash) +
-                      ",\"resaved\":[";
-    for (std::size_t i = 0; i < dd.resaved.size(); ++i) {
-        if (i) {
-            out += ",";
-        }
-        out += JsonQuoted(store::FormatTimestamp(dd.resaved[i]));
-    }
-    out += "]}";
-    return out;
-}
-
-template <typename T>
-std::string EmitArray(const std::vector<T>& items,
-                      std::string (*emit_one)(const T&)) {
-    if (items.empty()) {
-        return "[]";
-    }
-    std::string out = "[";
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        if (i) {
-            out += ",";
-        }
-        out += emit_one(items[i]);
-    }
-    out += "]";
-    return out;
+oj DedupToJson(const domain::Dedup& dd) {
+    oj o = oj::object();
+    o["url_hash"] = dd.url_hash.has_value() ? oj(*dd.url_hash) : oj(nullptr);
+    o["content_hash"] = dd.content_hash;
+    oj resaved = oj::array();
+    for (const auto& t : dd.resaved) resaved.push_back(store::FormatTimestamp(t));
+    o["resaved"] = resaved;
+    return o;
 }
 
 }  // namespace
 
-std::string ApiEscapeJsonString(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 2);
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) {
-            switch (c) {
-                case '"':
-                    out += "\\\"";
-                    ++i;
-                    continue;
-                case '\\':
-                    out += "\\\\";
-                    ++i;
-                    continue;
-                case '\b':
-                    out += "\\b";
-                    ++i;
-                    continue;
-                case '\f':
-                    out += "\\f";
-                    ++i;
-                    continue;
-                case '\n':
-                    out += "\\n";
-                    ++i;
-                    continue;
-                case '\r':
-                    out += "\\r";
-                    ++i;
-                    continue;
-                case '\t':
-                    out += "\\t";
-                    ++i;
-                    continue;
-                default:
-                    break;
-            }
-            // The HTML set (< > &) stays RAW under SetEscapeHTML(false),
-            // and DEL passes raw; other C0 controls escape as \u00XX.
-            if (c < 0x20) {
-                out += "\\u00";
-                out += kHex[c >> 4];
-                out += kHex[c & 0x0f];
-                ++i;
-                continue;
-            }
-            out += static_cast<char>(c);
-            ++i;
-            continue;
-        }
-        uint32_t cp = 0;
-        const std::size_t len = DecodeOneUtf8(s, i, cp);
-        if (len == 0) {
-            // Invalid byte: one raw U+FFFD, advance one (Go sanitises
-            // per byte).
-            out += "\xef\xbf\xbd";
-            ++i;
-            continue;
-        }
-        // U+2028/U+2029 escape EVEN without the HTML set (probe-verified
-        // against Go 1.27); every other valid code point passes raw.
-        if (cp == 0x2028 || cp == 0x2029) {
-            out += "\\u202";
-            // The prefix already spells the first three hex digits, so
-            // only the last digit (8 or 9) is appended.
-            out += kHex[cp & 0x0f];
-        } else {
-            out.append(s, i, len);
-        }
-        i += len;
-    }
-    return out;
-}
-
 std::string JsonQuoted(std::string_view s) {
-    return "\"" + ApiEscapeJsonString(s) + "\"";
+    return nlohmann::json(s).dump();
 }
 
 std::string ErrorEnvelope(std::string_view msg) {
-    return "{\"error\":" + JsonQuoted(msg) + "}";
+    oj o = oj::object();
+    o["error"] = std::string(msg);
+    return o.dump();
 }
 
 std::string SerializeNoteCompact(const domain::Note& n) {
-    // SerializeNote's field order (codec.cc), compact.
-    std::string out = "{";
-    out += "\"id\":" + JsonQuoted(n.id);
-    out += ",\"created\":" + JsonQuoted(store::FormatTimestamp(n.created));
-    out += ",\"modified\":" + JsonQuoted(store::FormatTimestamp(n.modified));
-    out += ",\"state\":" + JsonQuoted(n.state);
-    out += ",\"state_changed_at\":" +
-           JsonQuoted(store::FormatTimestamp(n.state_changed_at));
-    out += ",\"tags\":" + EmitArray(n.tags, &EmitTag);
-    out += ",\"priority\":" + std::to_string(n.priority);
-    out += ",\"source\":" + EmitSource(n.source);
-    out += ",\"entries\":" + EmitArray(n.entries, &EmitEntry);
-    out += ",\"processing\":" + EmitProcessing(n.processing);
-    out += ",\"remind_at\":" + OptTimeValue(n.remind_at);
-    out += ",\"defer_until\":" + OptTimeValue(n.defer_until);
-    out += ",\"dedup\":" + EmitDedup(n.dedup);
-    out += "}";
-    return out;
+    // The codec's fixed field order, compact.
+    oj doc = oj::object();
+    doc["id"] = n.id;
+    doc["created"] = store::FormatTimestamp(n.created);
+    doc["modified"] = store::FormatTimestamp(n.modified);
+    doc["state"] = n.state;
+    doc["state_changed_at"] = store::FormatTimestamp(n.state_changed_at);
+    oj tags = oj::array();
+    for (const auto& t : n.tags) tags.push_back(TagToJson(t));
+    doc["tags"] = tags;
+    doc["priority"] = n.priority;
+    doc["source"] = SourceToJson(n.source);
+    oj entries = oj::array();
+    for (const auto& e : n.entries) entries.push_back(EntryToJson(e));
+    doc["entries"] = entries;
+    doc["processing"] = ProcessingToJson(n.processing);
+    doc["remind_at"] = n.remind_at.has_value()
+                           ? oj(store::FormatTimestamp(*n.remind_at))
+                           : oj(nullptr);
+    doc["defer_until"] = n.defer_until.has_value()
+                             ? oj(store::FormatTimestamp(*n.defer_until))
+                             : oj(nullptr);
+    doc["dedup"] = DedupToJson(n.dedup);
+    return doc.dump();
 }
 
 std::string SerializeListResult(const index::ListResult& r) {
-    // Summary's Go struct order (index.go:220-235): id, state, tags,
-    // priority, created, modified, source, processing, snippet.
-    std::string out = "{\"notes\":[";
-    for (std::size_t i = 0; i < r.notes.size(); ++i) {
-        const index::Summary& s = r.notes[i];
-        if (i) {
-            out += ",";
-        }
-        out += "{\"id\":" + JsonQuoted(s.id);
-        out += ",\"state\":" + JsonQuoted(s.state);
-        out += ",\"tags\":" + EmitArray(s.tags, &EmitTag);
-        out += ",\"priority\":" + std::to_string(s.priority);
-        out += ",\"created\":" + JsonQuoted(store::FormatTimestamp(s.created));
-        out += ",\"modified\":" + JsonQuoted(store::FormatTimestamp(s.modified));
-        out += ",\"source\":" + EmitSource(s.source);
-        out += ",\"processing\":{\"step\":" + JsonQuoted(s.proc.step) +
-               ",\"status\":" + JsonQuoted(s.proc.status) + "}";
-        out += ",\"snippet\":" + JsonQuoted(s.snippet);
-        out += "}";
+    // Summary shape: id, state, tags, priority, created, modified,
+    // source, processing (step/status only), snippet.
+    oj notes = oj::array();
+    for (const auto& s : r.notes) {
+        oj o = oj::object();
+        o["id"] = s.id;
+        o["state"] = s.state;
+        oj tags = oj::array();
+        for (const auto& t : s.tags) tags.push_back(TagToJson(t));
+        o["tags"] = tags;
+        o["priority"] = s.priority;
+        o["created"] = store::FormatTimestamp(s.created);
+        o["modified"] = store::FormatTimestamp(s.modified);
+        o["source"] = SourceToJson(s.source);
+        oj proc = oj::object();
+        proc["step"] = s.proc.step;
+        proc["status"] = s.proc.status;
+        o["processing"] = proc;
+        o["snippet"] = s.snippet;
+        notes.push_back(o);
     }
-    out += "],\"total\":" + std::to_string(r.total) + "}";
-    return out;
+    oj doc = oj::object();
+    doc["notes"] = notes;
+    doc["total"] = r.total;
+    return doc.dump();
 }
 
 std::string SerializeTags(const std::vector<index::TagCount>& tags) {
-    std::string out = "{\"tags\":[";
-    for (std::size_t i = 0; i < tags.size(); ++i) {
-        if (i) {
-            out += ",";
-        }
-        out += "{\"tag\":" + JsonQuoted(tags[i].tag) + ",\"count\":" +
-               std::to_string(tags[i].count) + "}";
+    oj arr = oj::array();
+    for (const auto& tc : tags) {
+        oj o = oj::object();
+        o["tag"] = tc.tag;
+        o["count"] = tc.count;
+        arr.push_back(o);
     }
-    out += "]}";
-    return out;
+    oj doc = oj::object();
+    doc["tags"] = arr;
+    return doc.dump();
 }
 
 }  // namespace lucien::api

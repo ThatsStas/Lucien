@@ -9,6 +9,13 @@ tag: lucien, cpp-port, fast-path-plan
 Written for Stas: a C++ developer who owns the system but does not read Go.
 Supersedes the parity regime of `CPP-PORT-PLAN.md` phases 4-6.
 
+Status (2026-12-09): S1 DONE. The parity layer is retired (codec, api/json
+and server.cc rewritten onto nlohmann and chrono; server.cc 2092 -> ~1080
+lines), the api and codec test suites rewritten to our contracts, and the
+triple gate is green (plain 14/14, ASan 10/10, TSan 14/14; api 22/22,
+codec 26/26; difftest passes as a semantic-equality gate). S2-S4 and the
+three feature reviews remain.
+
 ## 0. Directive (2026-12-08, Stas)
 
 Drop the 1:1 Go parity. This is a greenfield project: we define our own
@@ -105,9 +112,9 @@ old bytes forever.
 
 ## 6. Execution sequence
 
-1. **S1 slimming** (one session): retire the parity layer per section 3,
-   rewrite the api tests to our contracts, redefine the error envelope
-   texts. Gate: triple bazel gate green.
+1. **S1 slimming** (one session): DONE 2026-12-09. Parity layer retired
+   per section 3, api tests rewritten to our contracts, error envelope
+   texts redefined. Triple bazel gate green.
 2. **S2 remaining routes** (half session): append (text+audio), patch
    (incl. 409 conflict with current note), delete, reindex. Thin now:
    nlohmann decode + already-ported store calls. Gate: triple gate.

@@ -1,17 +1,17 @@
-// API foundation tests: the slice-4.1 portion of tests/api/api_test.go's
-// logging story — auth rejections (WARN with the failure-mode reason,
-// never the credential), auth acceptance (the client named at debug),
-// the one-access-line-per-request rule, and the JSON envelope shapes
-// (compact, Go's trailing newline, application/json) — PLUS the slice
-// 4.2 read routes: the notes list with its full query-parameter parsing,
-// the tags endpoint, the note-get round trip, the storeErr arms and the
-// wire-byte escaping parity. The create/mutation probes ride slices
-// 4.3-4.5 and extend this suite.
+// API tests under the FAST-PATH contract (docs/CPP-FAST-PATH-PLAN.md):
+// the Go byte-parity regime is retired. Covered: auth rejections (WARN
+// with the failure-mode reason, never the credential), auth acceptance
+// (the client named at debug), the one-access-line-per-request rule, the
+// JSON envelope shapes (compact, trailing newline, application/json),
+// the read routes (list with its full query-parameter surface, tags,
+// note-get, the storeErr arms), the create routes (JSON + multipart
+// audio), and OUR escaping/input contracts (strict RFC 8259: control
+// chars escape, HTML set and DEL raw, ill-formed UTF-8 rejected at the
+// boundary). The mutation routes ride S2 and extend this suite.
 //
-// Harness: a REAL httplib server on an ephemeral loopback port (the Go
-// suite's httptest.NewServer counterpart), real Store+Index in a temp
-// dir, RecordingVcs, and a level-threshold capture logger mirroring
-// slog's HandlerOptions{Level}.
+// Harness: a REAL httplib server on an ephemeral loopback port, real
+// Store+Index in a temp dir, RecordingVcs, and a level-threshold capture
+// logger.
 
 #include "api/server.h"
 
@@ -610,19 +610,17 @@ TEST_F(ApiTest, AgeAndBoolParsingEdges) {
     }
 }
 
-// Go's ParseDuration ceiling and the age-window rounding. Go's
-// leadingInt caps the integer part at exactly 2^63, so 292-year
-// nanosecond durations are LEGAL and their filter excludes everything;
-// the replica must answer 200 with an empty list, not a parse error or
-// a wrapped negative. The age window then rounds: Go floors
-// (Now - age) to the calendar second (fmtTime is RFC3339 with no
-// fraction), which for a whole-second Now equals Now - ceil(age). A
-// note created in second C, queried in second C+1 with min_age=1500ms,
-// is EXCLUDED on both sides (younger than the floored cutoff);
-// truncating the age first would include it. The delta=1 alignment is
-// polled from the wall clock so the assertion is deterministic.
+// OUR duration contract's ceiling and the age-window rounding. A duration
+// whose nanosecond magnitude fits int64 is LEGAL (even ~292 years) and its
+// filter excludes everything; the parser answers 200 with an empty list,
+// not a parse error or a wrapped negative. The age window then rounds UP
+// (ceil): a note created in second C, queried in second C+1 with
+// min_age=1500ms (ceil -> 2s) has cutoff C-1, so the 1-second-young note
+// is EXCLUDED. Truncating the age first would include it. The delta=1
+// alignment is polled from the wall clock so the assertion is
+// deterministic.
 TEST_F(ApiTest, NearCeilingDurationsAndAgeWindow) {
-    // Near-2^63 nanosecond durations: legal in Go, 200 + empty list.
+    // Near-int64-ceiling nanosecond durations: legal, 200 + empty list.
     for (const char* q : {"min_age=9223372036854775807ns",
                           "min_age=9223372036854775296ns"}) {
         auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
@@ -789,44 +787,78 @@ TEST_F(ApiTest, TraversalIdCannotEscapeNotesDir) {
     }
 }
 
-// Wire-byte escaping parity, probe-verified against Go 1.27: Go's
-// encoding/json with SetEscapeHTML(false) takes the five control
-// shortcuts (\b \f \n \r \t), escapes other C0 controls as lowercase-hex
-// \u00XX, keeps the HTML set RAW, passes DEL raw, and escapes
-// U+2028/U+2029 EVEN without the HTML set. nlohmann agrees on the
-// shortcuts but emits U+2028 raw, so the probe pins both sides of the
-// real divergence.
-TEST_F(ApiTest, EscapingParityOnWireBytes) {
+// OUR escaping contract on the wire (nlohmann, RFC 8259): the five
+// control shortcuts escape (\b \f \n \r \t), other C0 controls escape as
+// lowercase-hex \u00XX, the HTML set (< > &) stays RAW, DEL passes raw,
+// and U+2028 passes raw (the divergence from Go, which escapes it even
+// without the HTML set). All inputs here are VALID UTF-8: ill-formed
+// bytes are rejected at the parse boundary (see the next test), so they
+// never reach the serializer.
+TEST_F(ApiTest, EscapingContractOnWireBytes) {
     // Adjacent-string literals close every \x escape at a literal
     // boundary: C++ hex escapes greedily consume following hex digits,
     // so "\x08e" would misparse as 0x8E and "\xa8b" as an out-of-range
     // value.
     CreateNote("escaping probe",
                {domain::Tag{"kern\x08" "el\x0c" "pan\x01i<c>&x", "human"},
-                domain::Tag{"a\xe2\x80\xa8" "b", "human"}});
-    // DEL passes RAW and each invalid UTF-8 byte becomes one raw
-    // U+FFFD (both arms of the fact sheet's escape rule). The wire
-    // bytes are the raw UTF-8 encoding EF BF BD, NOT the \ufffd JSON
-    // escape: Go's encoder writes the substituted rune directly.
-    CreateNote("del and bad bytes",
-               {domain::Tag{"del\x7f" "raw", "human"},
-                domain::Tag{"bad\xff" "byte", "human"}});
+                domain::Tag{"a\xe2\x80\xa8" "b", "human"},
+                domain::Tag{"del\x7f" "raw", "human"}});
     auto r = Req("GET", "/v1/notes", "", "", Authed());
     ASSERT_EQ(r.status, 200) << r.body;
+    // Control shortcuts + C0 -> \u00XX, HTML set raw.
     EXPECT_NE(r.body.find("\"name\":\"kern\\bel\\fpan\\u0001i<c>&x\""),
               std::string::npos)
         << r.body;
-    EXPECT_NE(r.body.find("\"name\":\"a\\u2028b\""), std::string::npos)
+    // U+2028 passes RAW (Go would escape it; our contract does not).
+    EXPECT_NE(r.body.find("\"name\":\"a\xe2\x80\xa8" "b\""), std::string::npos)
         << r.body;
+    // DEL passes raw.
     EXPECT_NE(r.body.find("\"name\":\"del\x7f" "raw\""), std::string::npos)
-        << r.body;
-    // Split hex escapes: each \x closes at its literal boundary, so
-    // "\xef" "\xbf" "\xbd" concatenate to the three raw U+FFFD bytes.
-    EXPECT_NE(r.body.find("\"name\":\"bad\xef" "\xbf" "\xbd" "byte\""),
-              std::string::npos)
         << r.body;
     // The wrong rule (\u0008 for a backspace) must never appear.
     EXPECT_EQ(r.body.find("\\u0008"), std::string::npos) << r.body;
+}
+
+// OUR input contract at the boundary: strict RFC 8259 via nlohmann.
+// Ill-formed UTF-8 and unpaired surrogate escapes are REJECTED with the
+// blunt 400 (Go substituted U+FFFD and answered 201 — retired). Duplicate
+// keys resolve last-wins and unknown members are ignored (both 201).
+TEST_F(ApiTest, CreateInputContractAtBoundary) {
+    // Ill-formed UTF-8 inside a string: rejected (split literal: a hex
+    // escape would eat the following 'b').
+    auto r = Req("POST", "/v1/notes", "{\"text\":\"a\xff" "b\"}",
+                 "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
+
+    // Unpaired surrogate escape: rejected.
+    r = Req("POST", "/v1/notes", "{\"text\":\"\\ud800\"}",
+            "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
+
+    // Trailing garbage after the first value: rejected (nlohmann's strict
+    // parse requires the whole input consumed).
+    r = Req("POST", "/v1/notes", "{\"text\":\"x\"} trailing",
+            "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
+
+    // Top-level non-object (array): rejected.
+    r = Req("POST", "/v1/notes", "[1,2,3]", "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
+
+    // Duplicate keys: LAST wins (nlohmann merge), so this creates with
+    // text "x".
+    r = Req("POST", "/v1/notes", "{\"text\":\"\",\"text\":\"x\"}",
+            "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+
+    // Unknown members: ignored, so this creates.
+    r = Req("POST", "/v1/notes", "{\"text\":\"x\",\"bogus\":1}",
+            "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
 }
 
 // storeErr's Corrupt arm (server.go:550-552): 500 envelope plus the
@@ -966,15 +998,13 @@ TEST_F(ApiTest, CreateTextNoteE2E) {
     EXPECT_EQ(sum["processing"]["step"].get<std::string>(), "tag");
 }
 
-// Port of TestCreateValidation (system/api_test.go:312-338) with the
-// exact envelopes pinned: the nine ported JSON cases answer 400 with
-// the handler-owned texts (decode errors probe-verified against
-// go1.27, url rejection, text required, time parsing) or the store's
-// validation texts through storeErr's default arm; three port-driven
-// pins (duplicate-key type offender, duplicate priority float,
-// compound state+priority offender) extend the battery to twelve;
-// a foreign Content-Type answers 415 from the prefix switch's
-// default arm.
+// OUR validation battery: every case answers 400 with an envelope we own.
+// Decode-level faults wear the blunt "invalid JSON body" or a per-field
+// type text; product-rule faults wear the store's validation texts through
+// storeErr's default arm. The validation ORDER is ours (fast-path plan):
+// decode -> url -> text -> tags -> times -> priority carrier range ->
+// store. Duplicate-key and unknown-field behaviour is pinned in
+// CreateInputContractAtBoundary (both answer 201 under our contract).
 TEST_F(ApiTest, CreateValidationBattery) {
     struct Case {
         const char* name;
@@ -995,24 +1025,19 @@ TEST_F(ApiTest, CreateValidationBattery) {
         {"bad remind_at", "{\"text\":\"x\",\"remind_at\":\"yesterday\"}",
          "{\"error\":\"remind_at must be ISO 8601\"}\n"},
         {"malformed json", "{\"text\":",
-         "{\"error\":\"invalid JSON body: unexpected EOF\"}\n"},
-        {"url is phase 2", "{\"url\":\"https://example.com\"}",
-         "{\"error\":\"url notes arrive with the link pipeline (phase 2)\"}\n"},
-        {"unknown field", "{\"text\":\"x\",\"bogus\":1}",
-         "{\"error\":\"invalid JSON body: json: unknown field \\\"bogus\\\"\"}\n"},
-        // Duplicate keys: Go's decoder is sequential and errors on the
-        // FIRST offending member; the later "repair" never gets heard
-        // (probe-verified against go1.27).
-        {"dup type offender", "{\"text\":5,\"text\":\"buy milk\"}",
-         "{\"error\":\"invalid JSON body: json: cannot unmarshal number into Go struct field createJSONReq.text of type string\"}\n"},
-        {"dup priority float", "{\"text\":\"x\",\"priority\":1.5,\"priority\":3}",
-         "{\"error\":\"invalid JSON body: json: cannot unmarshal number 1.5 into Go struct field createJSONReq.priority of type int\"}\n"},
-        // Compound offender: the store validates state BEFORE priority
-        // (note.go:139-151), so the state text surfaces even though the
-        // priority is outside the port's int32 carrier.
+         "{\"error\":\"invalid JSON body\"}\n"},
+        {"url rejected", "{\"url\":\"https://example.com\"}",
+         "{\"error\":\"url notes are not supported\"}\n"},
+        {"priority float", "{\"text\":\"x\",\"priority\":1.5}",
+         "{\"error\":\"priority must be an integer\"}\n"},
+        {"text wrong type", "{\"text\":5}",
+         "{\"error\":\"text must be a string\"}\n"},
+        // Compound offender: the priority CARRIER check (int32) fires in
+        // the handler before the store ever sees the invalid state, so the
+        // priority text surfaces (OUR order, not Go's state-first).
         {"compound state+priority",
          "{\"text\":\"x\",\"state\":\"bogus\",\"priority\":5000000000}",
-         "{\"error\":\"invalid state \\\"bogus\\\"\"}\n"},
+         "{\"error\":\"priority out of range\"}\n"},
     };
     for (const auto& tc : cases) {
         auto r =
@@ -1029,43 +1054,14 @@ TEST_F(ApiTest, CreateValidationBattery) {
         << r.body;
 }
 
-// Pins the lax-input classes Go's decoder accepts and the port's
-// sanitizer must repair (all probe-verified against go1.27): duplicate
-// keys resolve last-wins, ill-formed UTF-8 inside strings is
-// substituted one U+FFFD per invalid byte, and unpaired surrogate
-// escapes become U+FFFD. All three answer 201 where a strict parser
-// would answer 400.
-TEST_F(ApiTest, CreateLaxInputAcceptance) {
-    // Duplicate keys: the LAST occurrence wins.
-    auto r = Req("POST", "/v1/notes", "{\"text\":\"\",\"text\":\"x\"}",
-                 "application/json", Authed());
-    ASSERT_EQ(r.status, 201) << r.body;
-
-    // Ill-formed UTF-8 inside a string: repaired per invalid byte.
-    // (Split literal: a hex escape would eat the following 'b'.)
-    r = Req("POST", "/v1/notes", "{\"text\":\"a\xff" "b\"}",
-            "application/json", Authed());
-    ASSERT_EQ(r.status, 201) << r.body;
-
-    // Unpaired surrogate escape: becomes U+FFFD.
-    r = Req("POST", "/v1/notes", "{\"text\":\"\\ud800\"}",
-            "application/json", Authed());
-    ASSERT_EQ(r.status, 201) << r.body;
-}
-
-// Port-driven pin (the Go suite lacks it): a JSON body over the 1 MB
-// decode cap answers the 400 ENVELOPE, not 413 — Go's MaxBytesReader
-// surfaces as a decode error under the nil ResponseWriter (probe:
-// "invalid JSON body: http: request body too large"), and the port's
-// post-buffer per-route cap reproduces that.
+// OUR contract: a JSON body over the 1 MB cap answers the 400 envelope
+// with our own text (the Go "http: request body too large" decode-error
+// disguise is retired). The cap is a post-buffer size check.
 TEST_F(ApiTest, CreateOversizeJSONAnswers400Envelope) {
     const std::string body = "{\"text\":\"" + std::string(1100000, 'x') + "\"}";
     auto r = Req("POST", "/v1/notes", body, "application/json", Authed());
     EXPECT_EQ(r.status, 400) << r.body;
-    EXPECT_EQ(
-        r.body,
-        "{\"error\":\"invalid JSON body: http: request body too large\"}\n")
-        << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"request body too large\"}\n") << r.body;
 }
 
 // Port of TestCreateAudioNote (system/api_test.go:340-358): the
@@ -1170,15 +1166,16 @@ TEST_F(ApiTest, CreateAudioErrors) {
         << r2.body;
 
     // Compound offender on the audio path: invalid state AND priority
-    // outside the int32 carrier — the store checks state first, so the
-    // state text surfaces (note.go:139-151).
+    // outside the int32 carrier. OUR order checks the priority carrier
+    // range in the handler before the store sees the state, so the
+    // priority text surfaces (not Go's state-first).
     auto r3 = Req("POST", "/v1/notes",
                   MultipartBody(MpFile{"voice.m4a", audio},
                                 {{"state", "bogus"},
                                  {"priority", "5000000000"}}),
                   MpContentType(), Authed());
     EXPECT_EQ(r3.status, 400) << r3.body;
-    EXPECT_EQ(r3.body, "{\"error\":\"invalid state \\\"bogus\\\"\"}\n")
+    EXPECT_EQ(r3.body, "{\"error\":\"priority out of range\"}\n")
         << r3.body;
 }
 

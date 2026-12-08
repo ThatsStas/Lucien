@@ -6,7 +6,9 @@ tag: lucien, cpp-port, planning, bazel
 
 # Translating the Lucien Backend from Go to C++
 
-Status: PLAN ONLY. No implementation starts until Stas gives the go.
+Status: phases 0-3 landed under the parity regime described below. Phases
+4-6 are SUPERSEDED by `CPP-FAST-PATH-PLAN.md` (directive of 2026-12-08:
+1:1 Go parity dropped, feature-level parity only, own contracts).
 
 Written for Stas: a kernel developer comfortable with C++, build systems and POSIX, who does not read Go. Every Go construct this plan touches gets its C++ counterpart named, so the two trees can be read side by side.
 

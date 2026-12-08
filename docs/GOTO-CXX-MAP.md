@@ -35,11 +35,11 @@ branch `cpp-port`, commit `953484a`.
 | `cmd/lucien/main.go` | 145 | `cpp/app` | phase 4 | 3.1 | flags, wiring order, `addr=` stderr contract, signals, shutdown |
 | `internal/config/config.go` | 191 | `cpp/config` | landed | 12 | typed TOML config, defaults, validation; toml++ (BCR 3.4.0.bcr.1) plays BurntSushi's role, port notes in plan phase 1 |
 | `internal/notestore/note.go` | 175 | `cpp/domain` | landed | 3.2 | note schema types and validation rules; `QuoteGo` exported for the store's sentinel messages (ContentHash landed with `cpp/store`) |
-| `internal/notestore/store.go` | 817 | `cpp/store` | landed | 3.1, 10 | JSON codec (landed: `cpp/store/codec`, byte-parity vs golden corpus), atomic writes (landed: `cpp/store/writer`), ContentHash (landed: `cpp/store/content_hash`), Init/Create/Read/All + persist order (landed: `cpp/store/store`, one mutex serializing all public ops — disclosed hardening vs Go's bare MonotonicEntropy), append family (landed: `cpp/store/store`, AppendText/AppendAudio with buffer numbering and the transcription gate), Edit/Patch (landed: `cpp/store/store`, optimistic concurrency with the stale-carrier note, no-op detection, wake-free commits), Delete (landed: `cpp/store/store`, JSON+buffers to `.trash/` with alternating-path commits, no rollback, trash-retention GC pending for phase 4), worker transitions (landed: `cpp/store/store`, Claim/CompleteStep/FailStep with the DESIGN.md 10 commit/wake split), buffer helpers + ResetToPending + SupportedAudioExt (landed: `cpp/store/store`, parseBufferName/AudioBuffers/ReadBuffer/DeleteBuffers/ResetToPending/SupportedAudioExt worker-support cluster), logging (landed: the `log::Logger` seam in `cpp/log`, spdlog-backed default, the deferred Go log lines firing through it). Dedup is schema-only in Go (the Dedup struct fields and ContentHash recomputation, all landed with the codec and the store); the URL-hash dedup pipeline belongs to the unimplemented DES 5.x ingest and stays unimplemented |
+| `internal/notestore/store.go` | 817 | `cpp/store` | landed | 3.1, 10 | JSON codec (landed: `cpp/store/codec`; schema-identical `ordered_json` serialization with fixed field order, whole-second RFC3339 stamps, lenient timestamp read; byte-parity retired per the fast-path plan, the golden corpus is a data-compatibility fixture), atomic writes (landed: `cpp/store/writer`), ContentHash (landed: `cpp/store/content_hash`), Init/Create/Read/All + persist order (landed: `cpp/store/store`, one mutex serializing all public ops — disclosed hardening vs Go's bare MonotonicEntropy), append family (landed: `cpp/store/store`, AppendText/AppendAudio with buffer numbering and the transcription gate), Edit/Patch (landed: `cpp/store/store`, optimistic concurrency with the stale-carrier note, no-op detection, wake-free commits), Delete (landed: `cpp/store/store`, JSON+buffers to `.trash/` with alternating-path commits, no rollback, trash-retention GC pending for phase 4), worker transitions (landed: `cpp/store/store`, Claim/CompleteStep/FailStep with the DESIGN.md 10 commit/wake split), buffer helpers + ResetToPending + SupportedAudioExt (landed: `cpp/store/store`, parseBufferName/AudioBuffers/ReadBuffer/DeleteBuffers/ResetToPending/SupportedAudioExt worker-support cluster), logging (landed: the `log::Logger` seam in `cpp/log`, spdlog-backed default, the deferred Go log lines firing through it). Dedup is schema-only in Go (the Dedup struct fields and ContentHash recomputation, all landed with the codec and the store); the URL-hash dedup pipeline belongs to the unimplemented DES 5.x ingest and stays unimplemented |
 | `internal/notestore/git.go`, `vcs_null.go` | 141 | `cpp/store` (git executor) | landed | 10 | git CLI spawn (landed: `cpp/store/git`, fork/exec of `git -C <dir>` with combined-output capture, service identity via `-c` flags, no-op-commit skip, ERROR/INFO/DEBUG log split), commit-message grammar; the NullVCS/NullIndex recording doubles landed inside `cpp/store/store` (`RecordingVcs`/`RecordingIndex`) |
 | `internal/index/index.go` | 516 | `cpp/index` | landed (write + query + discovery) | 9 | SQLite cache (landed: `cpp/index` on the vendored 3.55.0 amalgamation with FTS5; `Open` creates the parent chain privately at 0700, pins journal_mode=WAL / synchronous=NORMAL / busy_timeout=5000 / foreign_keys=ON, applies the DESIGN.md 9 schema idempotently; the write side `Upsert`/`Remove`/`Reindex` landed with slice 3.1, transactional with Go's BEGIN/rollback/Commit shape; the list query `Query` (filters, pagination, summary projection, 200-rune snippets) landed with slice 3.2; `DiscoverDue`/`EarliestRetry`/`Tags` landed with slice 3.3; the differential gate — scripted corpus + Go generator-of-record + C++ replay — landed with slice 3.5, closing phase 3) |
 | `internal/worker/worker.go` | 468 | `cpp/worker` | phase 5 | 4, 6, 7.1 | chain runner, backoff, wake, boot reset |
-| `internal/api/server.go` | 765 | `cpp/api` | landed (chassis + read routes) | 5 | routing, bearer auth, nine handlers, multipart upload (slice 4.1 landed the chassis on the vendored bare-header cpp-httplib 0.67.0: the JSON envelope, the pre-request auth gate with constant-time SHA-256 client matching, the one-line-per-request access log, the health route and the three registration tiers; slice 4.2 landed the read routes — handleList with the full 5.4 query surface, handleTags, handleGet, the storeErr mapper — over a hand-built JSON seam in `cpp/api/json`, nlohmann demoted to parsing-only; the remaining five handlers ride slices 4.3-4.5) |
+| `internal/api/server.go` | 765 | `cpp/api` | landed (chassis + read + create routes) | 5 | routing, bearer auth, nine handlers, multipart upload (slice 4.1 landed the chassis on the vendored bare-header cpp-httplib 0.67.0: the JSON envelope, the pre-request auth gate with constant-time SHA-256 client matching, the one-line-per-request access log, the health route and the three registration tiers; slice 4.2 landed the read routes — handleList with the full 5.4 query surface, handleTags, handleGet, the storeErr mapper; slice 4.3 landed the create routes — JSON text and multipart audio; S1 slimming rewrote the JSON seam onto nlohmann end to end and retired the Go-parity scaffolding per `CPP-FAST-PATH-PLAN.md`; the four mutation handlers ride S2) |
 | `tests/stubs/stub_whisper/main.go` | 196 | `cpp/testing/stub_whisper` | phase 5 | 13 | fake whisper server: modes ok, error500, error422, refuse, delay |
 | (dependency `oklog/ulid/v2`) | n/a | `cpp/ulid` | landed | 3.1 | monotonic ULID generator and parser; `Parse` validates strictly by design (oklog ParseStrict semantics) where the Go store's gate call is non-strict, see `ulid.h` |
 | (dependency `crypto/sha256`) | n/a | `cpp/third_party/sha256` | landed | 3.1 | vendored PicoSHA2 (MIT, provenance in `PROVENANCE.md`) behind a facade; differential-tested against the Go oracle (padding sweep + ContentHash vectors) |
@@ -123,14 +123,17 @@ to `global-setup.ts` so the harness can run against a preset
 parked `upload.spec.ts` (uncommitted, two of four acceptances failing) is
 plan section 7 item 3.
 
-Corpus tooling: `tests/golden/main.go` regenerates the byte-parity corpus in
+Corpus tooling: `tests/golden/main.go` regenerates the golden corpus in
 `cpp/testing/golden/` (plan phase 0) through the real store and worker; it
-retires with the Go tree.
+retires with the Go tree. Under the fast-path plan the corpus is a
+data-compatibility fixture (Go-era files must parse and round-trip), not a
+byte-identity pin.
 
 ## Seams that must not drift
 
 These are the interfaces where the two implementations interact with things
-outside their own module; the port reproduces each behavior exactly.
+outside their own module; each behavior survives the port (wire bytes
+excepted, per the fast-path plan's disclosure).
 
 1. **Store callbacks.** `SetWorkerWake` hands the worker a wake function the
    store calls on every mutation that arms a pending note; `SetClock` injects
@@ -148,13 +151,14 @@ outside their own module; the port reproduces each behavior exactly.
    maps (413, 415, 409, 401, 404) must survive the port under the same key.
    Beware: `{"detail": ...}` is stub_whisper's body, which mimics the whisper
    service's contract, not Lucien's.
-5. **JSON wire quirks.** Whole-second RFC 3339 `Z` timestamps (the store
-   truncates every clock; nano-stripping is a defensive rule), explicit nulls
-   for unset optionals, `[]` for allocated-but-empty collections
-   (store-produced files never carry null collections), Go struct field
-   order, and Go's HTML escaping of `<`, `>`, `&`. Plan section 3.3 lists
-   them; the golden corpus in `cpp/testing/golden/` (plan Phase 0) pins the
-   reachable ones.
+5. **JSON wire shape.** Schema-identical note files: fixed field order,
+   explicit nulls for unset optionals, `[]` for allocated-but-empty
+   collections (store-produced files never carry null collections),
+   whole-second RFC 3339 `Z` timestamps. Escaping is RFC 8259 (control
+   characters escaped, the HTML set raw), NOT Go's HTML-entity escaping;
+   the fast-path plan retired byte-parity. The golden corpus in
+   `cpp/testing/golden/` pins data compatibility: Go-era files parse and
+   round-trip idempotently under the new codec.
 6. **Git commit grammar.** One commit per content mutation. The forms the
    Go tree produces are six: `add note <id>`, `append <id>`, `edit <id>`,
    `state <id> <new>`, `delete <id>`, `transcribe <id>`. DESIGN 10 also names
