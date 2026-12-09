@@ -1735,6 +1735,70 @@ TEST_F(ApiTest, PatchNullableTags) {
     EXPECT_EQ(nlohmann::json::parse(rc.body)["tags"].size(), 0u) << rc.body;
 }
 
+// The reason field is sanitized like the path: reason texts can echo
+// attacker-controlled query values ("invalid state <v>") or multipart
+// filenames, and a decoded CR/LF must not split the record into two
+// physical lines.
+TEST_F(ApiTest, ReasonFieldSanitizedInAccessLog) {
+    logger_->SetMinLevel(log::Level::Debug);
+    logger_->Clear();
+    auto r = Req("GET", "/v1/notes?state=%0Aforged", "", "", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    auto access = logger_->LinesContaining("http request");
+    ASSERT_EQ(access.size(), 1u) << logger_->Dump();
+    EXPECT_EQ(access[0].find('\n'), std::string::npos) << access[0];
+    EXPECT_NE(access[0].find("reason=invalid state %0Aforged"),
+              std::string::npos)
+        << access[0];
+}
+
+// A junk .json file in the notes dir: All() collects the per-file
+// error, the scan continues with the healthy notes, and the WARN names
+// the file. The receipt counts only what parsed.
+TEST_F(ApiTest, ReindexSurvivesUnreadableFiles) {
+    CreateNote("healthy");
+    {
+        std::ofstream junk(dir_ / "junk.json");
+        junk << "{not json";
+    }
+    auto r = Req("POST", "/v1/admin/reindex", "", "", Authed());
+    EXPECT_EQ(r.status, 200) << r.body;
+    EXPECT_EQ(r.body, "{\"reindexed\":1}\n") << r.body;
+    auto warns = logger_->LinesContaining("reindex skipped unreadable files");
+    ASSERT_EQ(warns.size(), 1u) << logger_->Dump();
+    EXPECT_NE(warns[0].find("junk.json"), std::string::npos) << warns[0];
+}
+
+// The API boundary honours the codec's LENIENT timestamp read: a
+// fractional modified_since truncates, a numeric offset is honoured —
+// both answer 200 where a strict parser would 400. The same parser
+// serves base_modified: a fractional stamp there truncates to whole
+// seconds and satisfies the concurrency check.
+TEST_F(ApiTest, LenientTimestampReadAtApiBoundary) {
+    auto f = Req("GET", "/v1/notes?modified_since=2026-12-09T00:00:00.500Z",
+                 "", "", Authed());
+    EXPECT_EQ(f.status, 200) << f.body;
+    auto o = Req(
+        "GET",
+        "/v1/notes?modified_since=2026-12-09T02:00:00%2B02:00", "", "",
+        Authed());
+    EXPECT_EQ(o.status, 200) << o.body;
+
+    const std::string id = CreateNote("stamp probe");
+    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    ASSERT_EQ(g.status, 200) << g.body;
+    const std::string mod =
+        nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    // The whole-second stamp with a fraction spliced in before the Z.
+    const std::string frac_base = mod.substr(0, mod.size() - 1) + ".500Z";
+    auto p = Req("PATCH", "/v1/notes/" + id,
+                 R"({"base_modified":")" + frac_base +
+                     R"(","state":"todo"})",
+                 "application/json", Authed());
+    EXPECT_EQ(p.status, 200) << p.body;
+    EXPECT_EQ(nlohmann::json::parse(p.body)["state"], "todo") << p.body;
+}
+
 #undef CURRENT_BASE
 
 }  // namespace

@@ -53,12 +53,14 @@ std::string FormatRemote(const httplib::Request& req) {
     return req.remote_addr + ":" + std::to_string(req.remote_port);
 }
 
-// Log-field sanitizer (OUR contract): the request path arrives
-// PERCENT-DECODED, so a crafted target can smuggle CR/LF into any log
-// line that interpolates it — log forging, and a physical breach of the
-// one-line-per-request invariant. Every control character (C0 and DEL)
-// is percent-encoded (%XX, uppercase hex) before interpolation;
-// printables and UTF-8 pass through untouched.
+// Log-field sanitizer (OUR contract): interpolated fields can carry
+// attacker-controlled bytes — the request path arrives
+// PERCENT-DECODED (a crafted target smuggles CR/LF), and reason texts
+// echo query values and multipart filenames. Left raw, either forges
+// log records and breaches the one-line-per-request invariant
+// physically. Every control character (C0 and DEL) is percent-encoded
+// (%XX, uppercase hex) before interpolation; printables and UTF-8 pass
+// through untouched.
 std::string SanitizeLogField(std::string_view s) {
     static const char kHex[] = "0123456789ABCDEF";
     std::string out;
@@ -91,7 +93,8 @@ void EmitAccess(const std::shared_ptr<log::Logger>& logger,
                     SanitizeLogField(req.path) +
                     " status=" + std::to_string(status) +
                     " dur_ms=" + std::to_string(dur_ms) + " remote=" +
-                    FormatRemote(req) + " reason=" + reason);
+                    FormatRemote(req) + " reason=" +
+                    SanitizeLogField(reason));
 }
 
 // server.go:749-758's jsonOut: Content-Type application/json, the
