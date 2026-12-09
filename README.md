@@ -3,18 +3,20 @@
 Self-hosted REST backend for GTD-style notes, with a Vue web frontend.
 Notes are self-contained JSON
 files in a git repository; slow work (transcription, extraction, tagging,
-embedding) runs in an in-process worker. The normative design lives in
-[`docs/DESIGN.md`](docs/DESIGN.md); the frontend design in
-[`docs/FRONTEND-DESIGN.md`](docs/FRONTEND-DESIGN.md); the working method in
-[`docs/IMPLEMENTATION-FRAMEWORK.md`](docs/IMPLEMENTATION-FRAMEWORK.md);
+embedding) runs in an in-process worker. The backend is C++23, built with
+Bazel. The normative design lives in [`docs/DESIGN.md`](docs/DESIGN.md);
+the frontend design in [`docs/FRONTEND-DESIGN.md`](docs/FRONTEND-DESIGN.md);
+the working method in [`docs/IMPLEMENTATION-FRAMEWORK.md`](docs/IMPLEMENTATION-FRAMEWORK.md);
 per-phase work in [`docs/cards/`](docs/cards/). The handoff bundle guide is
 [`docs/README.md`](docs/README.md).
 
 ## Status
 
-Backend Phase 1 (MVP) complete: schema, Note Store + git, auth, notes CRUD,
+Backend complete (C++): schema, Note Store + git, auth, notes CRUD,
 index filters, worker with the transcription pipeline, `--debug` logging
-(see [Logging policy](#logging-policy)). Phases 2–4 (LLM extraction/tagging,
+(see [Logging policy](#logging-policy)). The Go predecessor was retired
+2026-12-09; [`docs/GOTO-CXX-MAP.md`](docs/GOTO-CXX-MAP.md) keeps the
+historical mapping. Later phases (LLM extraction/tagging,
 embeddings/dedup, reminders/hardening) are pending — see
 [`docs/cards/`](docs/cards/).
 
@@ -27,15 +29,16 @@ from `GET /v1/tags`). `web-5` (audio upload) and
 ## Build & test
 
 ```sh
-go build ./...
-go vet ./...
-go test -count=1 -race ./...          # full suite: unit + seam + system
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk   # Bazel 9's tested JDK
+bazel build //...                               # everything
+bazel test //...                                # full suite
 ```
 
-The system tests boot the real binary and `stub_whisper` on ephemeral
-ports; no live network is touched. The stub speaks the whisper multipart
-contract, records requests (`GET /__requests`) and switches failure mode
-at runtime (`POST /__mode {"mode":"ok|error500|error422|refuse|delay"}`).
+GCC 16, `-std=c++23`, `-Werror`. The system tests boot the real binary
+and `stub_whisper` on ephemeral ports; no live network is touched. The
+stub speaks the whisper multipart contract, records requests
+(`GET /__requests`) and switches failure mode at runtime
+(`POST /__mode {"mode":"ok|error500|error422|garbage|refuse|delay|binary|huge|deepnest"}`).
 
 ## Web UI
 
@@ -49,9 +52,8 @@ pnpm dev        # proxies /v1 to the backend on 127.0.0.1:8188 — start it firs
 ```
 
 `pnpm test:unit` runs Vitest; `pnpm test:e2e` runs Playwright against the
-real binary + `stub_whisper` (the harness builds and boots both itself on
-ports 18188/18191/4173, which must be free). Full details, command
-reference and card status: [`web/README.md`](web/README.md).
+real binary + `stub_whisper` (ports 18188/18191/4173 must be free). Full
+details, command reference and card status: [`web/README.md`](web/README.md).
 
 ## Configure
 
@@ -64,8 +66,8 @@ The index lives outside the repo (`index_path`) and is derived: delete it and
 ## Run
 
 ```sh
-go build -o lucien ./cmd/lucien
-./lucien -config config.local.toml
+bazel build //:lucien
+./bazel-bin/app/lucien -config config.local.toml
 ```
 
 The backend logs to stderr (`addr=host:port` once listening) and runs the
@@ -81,18 +83,18 @@ sleep/wake cycles. Default level already shows every state transition
 guarantees are in the Logging policy below.
 
 ```sh
-./lucien -config config.local.toml -debug
+./bazel-bin/app/lucien -config config.local.toml -debug
 ```
 
 ## Logging policy
 
-Everything goes to one stderr stream (`slog`, text format). Levels are
+Everything goes to one stderr stream (spdlog, text format). Levels are
 picked so the default view holds only what an operator must see;
 `-debug` adds mechanics.
 
 | Level | When |
 | --- | --- |
-| `ERROR` | Server-side failures that affect a request or operation: git init/add/commit failures, index or boot failures, corrupt note files, pipeline panics |
+| `ERROR` | Server-side failures that affect a request or operation: git init/add/commit failures, index or boot failures, corrupt note files, pipeline failures |
 | `WARN` | Retryable failures (whisper transport/5xx with `status`+`retryable`, scheduled retries), auth rejections with reason (`missing_header` / `malformed_header` / `unknown_token`), terminal note failures, unreadable files skipped |
 | `INFO` | State transitions and operations: claim, commit, re-arm, boot-recovery summary (`re_armed`, `stray_buffers_swept`), repo initialization, reindex receipt |
 | `DEBUG` | Per-request / per-call mechanics: one access line per request (`method path status dur_ms remote reason`), auth-accepted client name, whisper request/response (sizes, never bodies), git invocations, worker sleep/wake/skip reasons, resolved config dump |
@@ -112,24 +114,18 @@ curl -s -X POST $B/v1/notes -H "Authorization: Bearer $T" \
   -H 'Content-Type: application/json' -d '{"text":"buy milk"}'
 # audio note (multipart upload; transcribes asynchronously)
 curl -s -X POST $B/v1/notes -H "Authorization: Bearer $T" \
-  -F file=@tests/fixtures/sample.m4a
+  -F file=@testing/fixtures/sample.m4a
 # watch the pipeline: processing.step/status, then a transcript entry
 curl -s $B/v1/notes/<id> -H "Authorization: Bearer $T" | jq .processing
 # every distinct tag with a per-note count (for filter chips / tag pickers)
 curl -s $B/v1/tags -H "Authorization: Bearer $T" | jq .tags
 ```
 
-Against a stub instead of a real whisper, boot `go run ./tests/stubs/stub_whisper
---port 9001` and set `whisper_url` to the full endpoint,
-`http://127.0.0.1:9001/v1/audio/transcriptions`. The full scripted acceptance walk
-(CRUD, concurrency, filters, outage retry, kill-mid-transcription boot
-recovery, commit hygiene) is `docs/cards/phase-1-mvp.md` §Acceptance script;
-its executed transcript with deviations is
-[`docs/ACCEPTANCE-PHASE1.md`](docs/ACCEPTANCE-PHASE1.md).
-
-The C++ port ships its own runnable acceptance walk:
-`cpp/testing/acceptance.sh` boots the stub whisper and the lucien
-binary in a fresh workspace and runs the same steps, including the
-killed-mid-transcription boot recovery. Executed 2026-12-09: 9/9
-pass; the report is [`docs/ACCEPTANCE-CPP.md`](docs/ACCEPTANCE-CPP.md).
-
+Against a stub instead of a real whisper, boot
+`bazel run //testing/stub_whisper -- --port 9001` and set `whisper_url` to
+the full endpoint, `http://127.0.0.1:9001/v1/audio/transcriptions`. The
+scripted acceptance walk (CRUD, concurrency, filters, outage retry,
+kill-mid-transcription boot recovery, commit hygiene) is
+`testing/acceptance.sh`: it boots the stub whisper and the lucien binary
+in a fresh workspace and runs every step. Executed 2026-12-09: 9/9 pass;
+the report is [`docs/ACCEPTANCE-CPP.md`](docs/ACCEPTANCE-CPP.md).

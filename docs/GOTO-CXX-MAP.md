@@ -6,27 +6,30 @@ tag: lucien, cpp-port, map
 
 # Go to C++ Map
 
-Living cross-reference between the Go backend being retired and the C++ backend
-landing under `cpp/`. Refresh it in the same commit that lands a module
-(plan section 8). Status values: **landed** (code exists in `cpp/` and its gate
-is green), **phase N** (planned, not yet written), **retired** (Go side gone).
+Historical cross-reference. The Go backend was retired 2026-12-09: its
+tree (`cmd/`, `internal/`, `tests/`, `go.mod`) was deleted from the
+repository and the C++ backend, formerly under `cpp/`, was promoted to
+the repository root. Every row below reached **landed** before the
+retirement; the map is kept as the record of what replaced what, and
+the Go-side line numbers refer to the tree as it stood at deletion.
 
 Every line count and line number below was read from the tree on 2026-12-06 at
 branch `cpp-port`, commit `953484a`.
 
 ## Build and environment
 
-- Bazel workspace root: `cpp/` (`MODULE.bazel` lives there). Bazel version
-  pinned to 9.3.3 by `cpp/.bazelversion`; the multi-version wrapper at
-  `/usr/bin/bazel` honors it.
+- Bazel workspace root: the repository root (`MODULE.bazel` lives
+  there; the C++ packages were promoted from `cpp/` on 2026-12-09).
+  Bazel version pinned to 9.3.3 by `.bazelversion`; the multi-version
+  wrapper at `/usr/bin/bazel` honors it.
 - The system JDK is 27 and crashes the Bazel server. Export
   `JAVA_HOME=/usr/lib/jvm/java-21-openjdk` before every bazel invocation.
-- Gate commands, run from `cpp/`:
+- Gate commands, run from the repository root:
   `bazel build //...` and `bazel test //... --nocache_test_results`.
-- Configs in `cpp/.bazelrc`: warnings are errors by default; `--config=asan`
+- Configs in `.bazelrc`: warnings are errors by default; `--config=asan`
   and `--config=tsan` build the sanitizer variants (plan section 6).
 - Language baseline C++23, pinned by `--cxxopt=-std=c++23` and proven by
-  `cpp/app/baseline_test.cc`.
+  `app/baseline_test.cc`.
 
 ## Module map
 

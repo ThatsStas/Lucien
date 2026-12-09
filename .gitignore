@@ -8,9 +8,6 @@ config.local.toml
 
 # test scratch
 /lucien-debug.log
-*.test
-coverage.out
 
-# bazel workspace artifacts (cpp/, plan §4)
-cpp/bazel-*
-
+# bazel workspace artifacts
+/bazel-*

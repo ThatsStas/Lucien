@@ -78,7 +78,7 @@ const poll = usePollNote(api, () => props.id, {
 const transcriptAnnounced = ref(false)
 
 // Card web-5 slice 4: while the worker holds the note in transcribe, an
-// append would only earn a 409 (internal/api/server.go), so the editor
+// append would only earn a 409 (api/server.cc), so the editor
 // stays closed and says why. Failed is terminal, not in flight.
 const transcriptionInFlight = computed(() => {
   const n = note.value

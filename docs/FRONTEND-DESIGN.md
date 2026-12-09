@@ -5,10 +5,10 @@ Version 1.0, 2026-11-08. Status: approved for implementation.
 Audience: an implementing language model with a small context window, building
 one card at a time from `cards/`. You are assumed to know what HTTP, JSON and
 npm packages are; everything Vue-specific this project needs is defined here.
-The backend is implemented in this repo (`internal/api`); its behavior is
+The backend is implemented in this repo (`api/`); its behavior is
 normative in `DESIGN.md` and you do not need to read that file, section 5
 here carries the full frontend-facing contract, verified against
-`internal/api/server.go` at the current HEAD.
+`api/server.cc` at the current HEAD.
 
 ## 0. Scope
 
@@ -107,7 +107,7 @@ Cards may add files; they may not restructure this tree.
 
 ## 5. HTTP contract
 
-Verified against `internal/api/server.go` and `internal/notestore` at HEAD.
+Verified against `api/server.cc` and `store/` at HEAD.
 This table is normative for the frontend; if it disagrees with the running
 binary, the binary wins and the deviation goes in the card's final report.
 
@@ -323,7 +323,7 @@ tests, no mocks of the thing under test.
 
 - `tests/e2e/server/global-setup.ts` spawns, and kills on teardown:
   - `stub_whisper -port 18191 -mode ok`
-  - the backend built from source (`go build -o …/lucien ./cmd/lucien`) with
+  - the backend built from source (`bazel build //:lucien`) with
     a generated TOML: `bind=127.0.0.1, port=18188`, `notes_dir` and index in
     a temp dir, `whisper_url=http://127.0.0.1:18191/v1/audio/transcriptions`
     (the full endpoint URL, per the config contract), fast backoff,

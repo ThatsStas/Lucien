@@ -7,14 +7,14 @@
 # filters, delete/auth, commit hygiene.
 #
 # Usage: LUCIEN_BIN=... STUB_BIN=... ./acceptance.sh
-# Defaults point at the bazel-bin outputs of the cpp workspace.
+# Defaults point at the bazel-bin outputs of the workspace.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$HERE/../.." && pwd)"
-LUCIEN_BIN="${LUCIEN_BIN:-$REPO_ROOT/cpp/bazel-bin/app/lucien}"
-STUB_BIN="${STUB_BIN:-$REPO_ROOT/cpp/bazel-bin/testing/stub_whisper/stub_whisper}"
-FIXTURE="$REPO_ROOT/tests/fixtures/sample.m4a"
+REPO_ROOT="$(cd "$HERE/.." && pwd)"
+LUCIEN_BIN="${LUCIEN_BIN:-$REPO_ROOT/bazel-bin/app/lucien}"
+STUB_BIN="${STUB_BIN:-$REPO_ROOT/bazel-bin/testing/stub_whisper/stub_whisper}"
+FIXTURE="$REPO_ROOT/testing/fixtures/sample.m4a"
 
 for b in "$LUCIEN_BIN" "$STUB_BIN" "$FIXTURE"; do
     [ -x "$b" ] || [ -f "$b" ] || { echo "MISSING: $b" >&2; exit 2; }

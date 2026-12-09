@@ -8,6 +8,10 @@ cc_binary(
     name = "lucien",
     srcs = ["main.cc"],
     linkopts = ["-pthread"],
+    # Public: the repository-root alias //:lucien is the advertised
+    # main entry point (the repo convention every other exported
+    # target follows).
+    visibility = ["//visibility:public"],
     # Identical to //api's value: the define must match on EVERY target
     # compiling httplib.h (main.cc pulls it in through api/server.h).
     defines = ["CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH=8192"],

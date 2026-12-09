@@ -17,7 +17,7 @@ const api = useAppApi()
 const input = ref<HTMLInputElement | null>(null)
 const busy = ref(false)
 
-// Backend whitelist lives in internal/api/server.go (415 on anything else);
+// Backend whitelist lives in api/server.cc (415 on anything else);
 // the accept list mirrors it so the picker hides hopeless files early.
 const ACCEPT = '.m4a,.mp3,.wav,.ogg,.flac'
 

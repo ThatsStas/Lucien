@@ -8,7 +8,7 @@ tag: lucien-cpp-acceptance
 
 Executed 2026-12-09 against the real binaries built from branch
 cpp-port (product code at 2e880fc), the stub_whisper binary, and a
-fresh mktemp workspace. Method: `cpp/testing/acceptance.sh` mirrors
+fresh mktemp workspace. Method: `testing/acceptance.sh` mirrors
 `docs/cards/phase-1-mvp.md` §Acceptance script; the whole walk runs
 against the real process (generated TOML, `addr=` announcements,
 git-backed notes dir, sqlite index).

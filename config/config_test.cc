@@ -279,7 +279,7 @@ TEST_F(ConfigTest, TLSFieldsPresentButUnused) {
 
 // The shipped example must stay valid against the loader (renamed or removed
 // keys would otherwise silently drift). Reads the mirror under
-// cpp/testing/fixtures; see that directory's README for the sync duty.
+// testing/fixtures; see that directory's README for the sync duty.
 TEST(ConfigExample, IsValid) {
     std::ifstream in(TestDataPath("testing/fixtures/config.example.toml"));
     ASSERT_TRUE(in.is_open()) << "fixture mirror not found";

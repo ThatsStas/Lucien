@@ -34,6 +34,18 @@ witnessed falsification). cpp-port merged into main locally
 (fast-forward, 39 commits, tip 2d44d05); Stas pushes. Go-tree
 retirement decision handed to Stas with the merge report.
 
+RETIREMENT EXECUTED (2026-12-09, Stas's ruling: "the project has to
+look like it's C++ only"): the Go tree (cmd/, internal/, tests/,
+go.mod, go.sum) is deleted; the C++ packages are promoted from cpp/
+to the repository root, which is now the Bazel workspace (module
+renamed lucien_cpp -> lucien); the root BUILD.bazel exposes the main
+entry point //:lucien; the audio fixture moved to
+testing/fixtures/sample.m4a; README, FRONTEND-DESIGN, GOTO-CXX-MAP
+and the acceptance script point at the new layout. Known loose end:
+the committed web e2e harness (web/tests/e2e/server/global-setup.ts)
+still builds ./cmd/lucien; the parked uncommitted harness changes
+address it and await Stas's word to commit.
+
 ## 0. Directive (2026-12-08, Stas)
 
 Drop the 1:1 Go parity. This is a greenfield project: we define our own

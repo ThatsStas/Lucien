@@ -1,8 +1,14 @@
 # Fixtures consumed by C++ tests as data dependencies. See README.md for
-# the sync duty owed to the repo-root originals.
+# the sync duty owed to the repo-root original.
 
 filegroup(
     name = "config_example",
     srcs = ["config.example.toml"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "sample_audio",
+    srcs = ["sample.m4a"],
     visibility = ["//visibility:public"],
 )

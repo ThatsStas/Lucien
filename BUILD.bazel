@@ -1,0 +1,8 @@
+# Repository root: the project's main entry point is the lucien binary,
+# built from //app. `bazel build //...` from here builds everything;
+# `bazel run //:lucien -- -config config.local.toml` runs the backend.
+
+alias(
+    name = "lucien",
+    actual = "//app:lucien",
+)

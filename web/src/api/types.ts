@@ -1,6 +1,6 @@
 // Wire types mirrored verbatim from the backend (FRONTEND-DESIGN.md 5).
 // Field names are the on-disk JSON schema; change them only together with
-// internal/notestore/note.go.
+// domain/note.h.
 
 export type State = 'inbox' | 'todo' | 'in_progress' | 'done' | 'someday' | 'archived'
 export type TagBy = 'agent' | 'human'

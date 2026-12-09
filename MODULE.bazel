@@ -1,11 +1,13 @@
-"""Bazel module for the Lucien C++ backend.
+"""Bazel module for the Lucien backend.
 
-Spec: docs/CPP-PORT-PLAN.md in the repository root. One directory per Go
-package, so the two trees map positionally (docs/GOTO-CXX-MAP.md tracks it).
+Spec: docs/DESIGN.md in the repository root. One directory per backend
+subsystem (the Go predecessor's package layout lived on in the names;
+the Go tree was retired 2026-12-09 and docs/GOTO-CXX-MAP.md records
+the mapping historically).
 """
 
 module(
-    name = "lucien_cpp",
+    name = "lucien",
     version = "0.0.1",
 )
 
@@ -27,7 +29,7 @@ bazel_dep(name = "tomlplusplus", version = "3.4.0.bcr.1")
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
 
 # Structured logging (plan section 2 stack). The store and the git
-# executor log through the log::Logger seam (cpp/log); spdlog backs the
+# executor log through the log::Logger seam (log); spdlog backs the
 # default stderr logger. Pinned from the BCR on 2026-12-07.
 bazel_dep(name = "spdlog", version = "1.17.0")
 
