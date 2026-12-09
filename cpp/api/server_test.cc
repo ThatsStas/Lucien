@@ -1799,7 +1799,83 @@ TEST_F(ApiTest, LenientTimestampReadAtApiBoundary) {
     EXPECT_EQ(nlohmann::json::parse(p.body)["state"], "todo") << p.body;
 }
 
-#undef CURRENT_BASE
+// The multipart tags FORM FIELD rides its own decode branch
+// (ParseTagsField: form string -> nlohmann -> ParseTagsValue): a valid
+// JSON-array field applies to the created note; a malformed one
+// answers the both-forms text.
+TEST_F(ApiTest, CreateAudioTagsFormField) {
+    const std::string audio(16, 'z');
+    auto ok = Req("POST", "/v1/notes",
+                  MultipartBody(MpFile{"voice.m4a", audio},
+                                {{"tags", "[\"work\"]"}}),
+                  MpContentType(), Authed());
+    ASSERT_EQ(ok.status, 201) << ok.body;
+    const std::string id =
+        nlohmann::json::parse(ok.body)["id"].get<std::string>();
+    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    ASSERT_EQ(g.status, 200) << g.body;
+    auto tags = nlohmann::json::parse(g.body)["tags"];
+    ASSERT_EQ(tags.size(), 1u) << g.body;
+    EXPECT_EQ(tags[0]["name"], "work") << g.body;
+    EXPECT_EQ(tags[0]["by"], "human") << g.body;
+
+    auto bad = Req("POST", "/v1/notes",
+                   MultipartBody(MpFile{"voice.m4a", audio},
+                                 {{"tags", "not json"}}),
+                   MpContentType(), Authed());
+    EXPECT_EQ(bad.status, 400) << bad.body;
+    EXPECT_EQ(bad.body,
+              "{\"error\":\"tags must be [\\\"name\\\",...] or "
+              "[{\\\"name\\\":...,\\\"by\\\":...}]\"}\n")
+        << bad.body;
+}
+
+// The entry_edit STRUCT-ZERO rule: absent members decode as zero (the
+// struct-zero behavior), so an empty object or null members target
+// entry id 0 — which no note carries — and answer the store's
+// not-found text.
+TEST_F(ApiTest, PatchEntryEditStructZeroRule) {
+    const std::string id = CreateNote("zero probe");
+    auto CurrentBase = [&]() {
+        auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        EXPECT_EQ(g.status, 200) << g.body;
+        return nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    };
+    auto e0 = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{}})",
+                  "application/json", Authed());
+    EXPECT_EQ(e0.status, 400) << e0.body;
+    EXPECT_EQ(e0.body, "{\"error\":\"entry id not found: 0\"}\n") << e0.body;
+    auto en = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","entry_edit":{"id":null,"text":null}})",
+                  "application/json", Authed());
+    EXPECT_EQ(en.status, 400) << en.body;
+    EXPECT_EQ(en.body, "{\"error\":\"entry id not found: 0\"}\n") << en.body;
+}
+
+// The dispatch corners the comments settle: empty middles and empty
+// suffixes reach the store's ULID gate as empty ids and answer 404.
+// PATCH decodes its body FIRST, so the corner probe carries a valid
+// stamp — a decode fault would answer 400 before the id mattered.
+TEST_F(ApiTest, DispatchEmptyIdCorners) {
+    auto ap = Req("POST", "/v1/notes//append", R"({"text":"x"})",
+                  "application/json", Authed());
+    EXPECT_EQ(ap.status, 404) << ap.body;
+    EXPECT_EQ(ap.body, "{\"error\":\"note not found\"}\n") << ap.body;
+    auto g = Req("GET", "/v1/notes/", "", "", Authed());
+    EXPECT_EQ(g.status, 404) << g.body;
+    EXPECT_EQ(g.body, "{\"error\":\"note not found\"}\n") << g.body;
+    auto d = Req("DELETE", "/v1/notes/", "", "", Authed());
+    EXPECT_EQ(d.status, 404) << d.body;
+    EXPECT_EQ(d.body, "{\"error\":\"note not found\"}\n") << d.body;
+    auto p = Req("PATCH", "/v1/notes/",
+                 R"({"base_modified":"2026-12-09T00:00:00Z"})",
+                 "application/json", Authed());
+    EXPECT_EQ(p.status, 404) << p.body;
+    EXPECT_EQ(p.body, "{\"error\":\"note not found\"}\n") << p.body;
+}
 
 }  // namespace
 }  // namespace lucien::api
