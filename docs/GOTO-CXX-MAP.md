@@ -38,16 +38,17 @@ branch `cpp-port`, commit `953484a`.
 | `internal/notestore/store.go` | 817 | `cpp/store` | landed | 3.1, 10 | JSON codec (landed: `cpp/store/codec`; schema-identical `ordered_json` serialization with fixed field order, whole-second RFC3339 stamps, lenient timestamp read; byte-parity retired per the fast-path plan, the golden corpus is a data-compatibility fixture), atomic writes (landed: `cpp/store/writer`), ContentHash (landed: `cpp/store/content_hash`), Init/Create/Read/All + persist order (landed: `cpp/store/store`, one mutex serializing all public ops — disclosed hardening vs Go's bare MonotonicEntropy), append family (landed: `cpp/store/store`, AppendText/AppendAudio with buffer numbering and the transcription gate), Edit/Patch (landed: `cpp/store/store`, optimistic concurrency with the stale-carrier note, no-op detection, wake-free commits), Delete (landed: `cpp/store/store`, JSON+buffers to `.trash/` with alternating-path commits, no rollback, trash-retention GC pending for phase 4), worker transitions (landed: `cpp/store/store`, Claim/CompleteStep/FailStep with the DESIGN.md 10 commit/wake split), buffer helpers + ResetToPending + SupportedAudioExt (landed: `cpp/store/store`, parseBufferName/AudioBuffers/ReadBuffer/DeleteBuffers/ResetToPending/SupportedAudioExt worker-support cluster), logging (landed: the `log::Logger` seam in `cpp/log`, spdlog-backed default, the deferred Go log lines firing through it). Dedup is schema-only in Go (the Dedup struct fields and ContentHash recomputation, all landed with the codec and the store); the URL-hash dedup pipeline belongs to the unimplemented DES 5.x ingest and stays unimplemented |
 | `internal/notestore/git.go`, `vcs_null.go` | 141 | `cpp/store` (git executor) | landed | 10 | git CLI spawn (landed: `cpp/store/git`, fork/exec of `git -C <dir>` with combined-output capture, service identity via `-c` flags, no-op-commit skip, ERROR/INFO/DEBUG log split), commit-message grammar; the NullVCS/NullIndex recording doubles landed inside `cpp/store/store` (`RecordingVcs`/`RecordingIndex`) |
 | `internal/index/index.go` | 516 | `cpp/index` | landed (write + query + discovery) | 9 | SQLite cache (landed: `cpp/index` on the vendored 3.55.0 amalgamation with FTS5; `Open` creates the parent chain privately at 0700, pins journal_mode=WAL / synchronous=NORMAL / busy_timeout=5000 / foreign_keys=ON, applies the DESIGN.md 9 schema idempotently; the write side `Upsert`/`Remove`/`Reindex` landed with slice 3.1, transactional with Go's BEGIN/rollback/Commit shape; the list query `Query` (filters, pagination, summary projection, 200-rune snippets) landed with slice 3.2; `DiscoverDue`/`EarliestRetry`/`Tags` landed with slice 3.3; the differential gate — scripted corpus + Go generator-of-record + C++ replay — landed with slice 3.5, closing phase 3) |
-| `internal/worker/worker.go` | 468 | `cpp/worker` | phase 5 | 4, 6, 7.1 | chain runner, backoff, wake, boot reset |
+| `internal/worker/worker.go` | 468 | `cpp/worker` | landed | 4, 6, 7.1 | chain runner (Pass/Start/Stop), exponential backoff with the 1s floor, mutex+CV wake fed by the store's wake hook, boot reset (running-notes re-arm + stray-buffer sweep), event-driven loop |
 | `internal/api/server.go` | 765 | `cpp/api` | landed (all nine routes) | 5 | routing, bearer auth, nine handlers, multipart upload (slice 4.1 landed the chassis on the vendored bare-header cpp-httplib 0.67.0: the JSON envelope, the pre-request auth gate with constant-time SHA-256 client matching, the one-line-per-request access log, the health route and the three registration tiers; slice 4.2 landed the read routes — handleList with the full 5.4 query surface, handleTags, handleGet, the storeErr mapper; slice 4.3 landed the create routes — JSON text and multipart audio; S1 slimming rewrote the JSON seam onto nlohmann end to end and retired the Go-parity scaffolding per `CPP-FAST-PATH-PLAN.md`; S2 landed the mutation routes — append (JSON + multipart audio), patch with the optimistic-concurrency 409 carrying the full current note, delete, admin reindex — with the int64 priority carrier) |
-| `tests/stubs/stub_whisper/main.go` | 196 | `cpp/testing/stub_whisper` | phase 5 | 13 | fake whisper server: modes ok, error500, error422, refuse, delay |
+| `tests/stubs/stub_whisper/main.go` | 196 | `cpp/testing/stub_whisper` | landed | 13 | fake whisper server: library + binary, modes ok, error500, error422, refuse (answers 503: httplib cannot close-without-response, Go hijacks the conn), delay, plus a new garbage mode (malformed 2xx injector); request recording with sha256, NDJSON mirror, runtime SetMode/SetTranscript |
 | (dependency `oklog/ulid/v2`) | n/a | `cpp/ulid` | landed | 3.1 | monotonic ULID generator and parser; `Parse` validates strictly by design (oklog ParseStrict semantics) where the Go store's gate call is non-strict, see `ulid.h` |
 | (dependency `crypto/sha256`) | n/a | `cpp/third_party/sha256` | landed | 3.1 | vendored PicoSHA2 (MIT, provenance in `PROVENANCE.md`) behind a facade; differential-tested against the Go oracle (padding sweep + ContentHash vectors) |
 | `tests/internal/testutil/testutil.go` | 177 | `cpp/testing` | phases 1-5 | 13 | shared test helpers |
 
 The whisper adapter itself lives inside `internal/worker/worker.go` today
-(`stepTranscribe` and friends, lines 324-468); in C++ it gets its own home at
-`cpp/adapters/whisper` per plan section 4.
+(`stepTranscribe` and friends, lines 324-468); in C++ it landed inside
+`cpp/worker/worker.cc` (httplib stays out of the header), not a separate
+adapter package.
 
 ## Route map
 
@@ -105,13 +106,13 @@ the phase named; each row ports file by file, slice by slice.
 | Go test file | Lines | C++ target | Phase |
 |---|---|---|---|
 | `internal/notestore/store_test.go` | 878 | `cpp/store` suite | 2 |
-| `tests/worker/worker_test.go` | 790 | `cpp/worker` suite | 5 |
+| `tests/worker/worker_test.go` | 790 | `cpp/worker` suite | 5 | landed as `cpp/worker/worker_test.cc`, 13 tests against the real store+index and the in-process stub (happy path, silence, 5xx booking, 4xx terminal, retry cap, malformed 2xx, transport failure, multi-buffer order, no-pipeline skip, boot recovery x2, loop wake, backoff math) |
 | `tests/system/api_test.go` | 761 | `cpp/api` system suite | 4 |
 | `internal/index/index_test.go` | 572 | `cpp/index` suite | 3 |
 | `tests/api/api_test.go` | 405 | `cpp/api` suite | 4 |
 | `internal/notestore/git_test.go` | 301 | `cpp/store` git suite | 2 |
-| `tests/system/worker_test.go` | 286 | `cpp/worker` system suite | 5 |
-| `tests/stubs/stub_whisper/main_test.go` | 234 | stub port tests | 5 |
+| `tests/system/worker_test.go` | 286 | `cpp/worker` system suite | 5 | covered by the S4 acceptance script against the real binary (stub_whisper binary + curl walks), not a gtest port |
+| `tests/stubs/stub_whisper/main_test.go` | 234 | stub port tests | 5 | no dedicated C++ suite; the stub is exercised through the worker tests and the acceptance script |
 | `internal/config/config_test.go` | 197 | `cpp/config` suite | 1 |
 | `tests/system/logging_test.go` | 143 | logging assertions | 5 |
 | `cmd/lucien/main_test.go` | 80 | `cpp/app` wiring tests | 4 |

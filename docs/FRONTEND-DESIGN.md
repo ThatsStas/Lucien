@@ -325,7 +325,8 @@ tests, no mocks of the thing under test.
   - `stub_whisper -port 18191 -mode ok`
   - the backend built from source (`go build -o …/lucien ./cmd/lucien`) with
     a generated TOML: `bind=127.0.0.1, port=18188`, `notes_dir` and index in
-    a temp dir, `whisper_url=http://127.0.0.1:18191`, fast backoff,
+    a temp dir, `whisper_url=http://127.0.0.1:18191/v1/audio/transcriptions`
+    (the full endpoint URL, per the config contract), fast backoff,
     `token_sha256` of the fixed e2e token `e2e-token-not-a-secret` (hashed
     in the harness, never stored in the repo).
 - `playwright.config.ts`: `webServer` runs `pnpm preview --port 4173

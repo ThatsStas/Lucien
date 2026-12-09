@@ -120,7 +120,8 @@ curl -s $B/v1/tags -H "Authorization: Bearer $T" | jq .tags
 ```
 
 Against a stub instead of a real whisper, boot `go run ./tests/stubs/stub_whisper
---port 9001` and point `whisper_url` at it. The full scripted acceptance walk
+--port 9001` and set `whisper_url` to the full endpoint,
+`http://127.0.0.1:9001/v1/audio/transcriptions`. The full scripted acceptance walk
 (CRUD, concurrency, filters, outage retry, kill-mid-transcription boot
 recovery, commit hygiene) is `docs/cards/phase-1-mvp.md` §Acceptance script;
 its executed transcript with deviations is

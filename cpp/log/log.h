@@ -29,6 +29,11 @@ class Logger {
 // above, mirroring slog.Default()'s destination and threshold.
 std::shared_ptr<Logger> Default();
 
+// Builds a fresh stderr logger at the given threshold. The process's
+// --debug flag lowers it to Debug (mirroring Go's NewLogger); every
+// other consumer uses Default().
+std::shared_ptr<Logger> Stderr(Level min_level);
+
 }  // namespace lucien::log
 
 #endif  // LUCIEN_LOG_LOG_H

@@ -49,4 +49,26 @@ std::shared_ptr<Logger> Default() {
     return kDefault;
 }
 
+std::shared_ptr<Logger> Stderr(Level min_level) {
+    auto sink = std::make_shared<spdlog::sinks::stderr_sink_mt>();
+    auto lg = std::make_shared<spdlog::logger>("lucien", std::move(sink));
+    lg->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+    switch (min_level) {
+        case Level::Debug:
+            lg->set_level(spdlog::level::debug);
+            break;
+        case Level::Info:
+            lg->set_level(spdlog::level::info);
+            break;
+        case Level::Warn:
+            lg->set_level(spdlog::level::warn);
+            break;
+        case Level::Error:
+            lg->set_level(spdlog::level::err);
+            break;
+    }
+    return std::static_pointer_cast<Logger>(
+        std::make_shared<SpdlogAdapter>(lg));
+}
+
 }  // namespace lucien::log

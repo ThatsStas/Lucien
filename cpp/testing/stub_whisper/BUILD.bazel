@@ -1,0 +1,30 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+# stub_whisper: the phase-1 stand-in for the Whisper Turbo service
+# (DESIGN.md 7.1), counterpart of tests/stubs/stub_whisper. The library
+# serves the worker tests in-process; the binary serves system tests
+# and the acceptance run (same surface, flags per the Go stub).
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "stub_whisper_lib",
+    srcs = ["stub_whisper.cc"],
+    hdrs = ["stub_whisper.h"],
+    linkopts = ["-pthread"],
+    # Identical to //api's and //worker's value: the define must match
+    # on EVERY target compiling httplib.h.
+    defines = ["CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH=8192"],
+    deps = [
+        "//third_party/httplib:httplib",
+        "//third_party/sha256:sha256",
+        "@nlohmann_json//:json",
+    ],
+)
+
+cc_binary(
+    name = "stub_whisper",
+    srcs = ["main.cc"],
+    linkopts = ["-pthread"],
+    deps = [":stub_whisper_lib"],
+)

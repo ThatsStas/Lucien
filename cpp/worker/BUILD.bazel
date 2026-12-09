@@ -1,0 +1,42 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Phase 4 (fast-path S3): the async pipeline runner (DESIGN.md 6),
+# counterpart of internal/worker. The whisper adapter lives inside
+# worker.cc (httplib stays out of the header).
+
+cc_library(
+    name = "worker",
+    srcs = ["worker.cc"],
+    hdrs = ["worker.h"],
+    linkopts = ["-pthread"],  # the loop thread + the store's wake hook
+    # Identical to //api's value: the define must match on EVERY target
+    # compiling httplib.h (see //api:api's comment).
+    defines = ["CPPHTTPLIB_REGEX_ROUTE_PATH_MAX_LENGTH=8192"],
+    deps = [
+        "//config:config",
+        "//domain:domain",
+        "//index:index",
+        "//log:log",
+        "//store:codec",  # FormatTimestamp: the idle-sleep next_due line
+        "//store:store",
+        "//third_party/httplib:httplib",
+        "@nlohmann_json//:json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "worker_test",
+    srcs = ["worker_test.cc"],
+    linkopts = ["-pthread"],
+    deps = [
+        ":worker",
+        "//config:config",
+        "//domain:domain",
+        "//index:index",
+        "//log:log",
+        "//store:store",
+        "//testing/stub_whisper:stub_whisper_lib",
+        "@googletest//:gtest_main",
+    ],
+)
