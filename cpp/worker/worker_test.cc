@@ -390,9 +390,10 @@ TEST_F(WorkerTest, MultiBufferOrder) {
 }
 
 // A note whose step has NO registered pipeline (text notes sit at
-// tag/embed) is skipped: the pass works zero notes and the note is
-// untouched.
-TEST_F(WorkerTest, NoPipelineSkipLeavesNoteAlone) {
+// tag/embed) is retired from discovery: the step flips to 'none'
+// (bookkeeping, no commit) so the note stops occupying a discovery
+// slot. Its content is untouched.
+TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
     store::CreateRequest req;
     req.source_kind = "text";
     req.text = "hello";
@@ -402,10 +403,36 @@ TEST_F(WorkerTest, NoPipelineSkipLeavesNoteAlone) {
 
     EXPECT_EQ(worker_->Pass(), 0);
     auto after = ReadNote(id);
+    EXPECT_EQ(after.processing.step, std::string(domain::StepNone));
     EXPECT_EQ(after.processing.status, domain::StatusPending);
     EXPECT_EQ(after.processing.retry_count, 0);
     ASSERT_EQ(after.entries.size(), 1u);
     EXPECT_EQ(after.entries[0].text, "hello");
+}
+
+// The starvation pin: the discovery batch is LIMIT 32 ordered by
+// created. Thirty-three parked text notes plus one audio note overflow
+// the batch; without retirement the parked notes would crowd it
+// permanently and the audio note would NEVER be discovered. With
+// retirement the parked notes drop out and the audio note transcribes.
+TEST_F(WorkerTest, ParkedNotesDoNotStarveDiscovery) {
+    for (int i = 0; i < 33; ++i) {
+        store::CreateRequest req;
+        req.source_kind = "text";
+        req.text = "parked " + std::to_string(i);
+        auto created = store_->Create(req);
+        ASSERT_TRUE(created.has_value());
+    }
+    const std::string audio = CreateAudioNote();
+
+    // Pass 1 discovers the 32 oldest (all parked text) and retires
+    // them; pass 2 finds the 33rd text note and the audio note.
+    EXPECT_EQ(worker_->Pass(), 0);
+    EXPECT_EQ(worker_->Pass(), 1);
+
+    auto after = ReadNote(audio);
+    ASSERT_EQ(after.entries.size(), 1u);
+    EXPECT_EQ(after.entries[0].text, "stub transcript");
 }
 
 // Boot recovery, re-arm half: a running note (claimed by a dead

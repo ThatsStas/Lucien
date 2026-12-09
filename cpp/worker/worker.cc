@@ -524,9 +524,25 @@ int Worker::Pass() {
             }
         }
         if (!step) {
-            log_->Log(log::Level::Debug,
-                      "worker skip id=" + id + " reason=no_pipeline step=" +
-                          n->processing.step);
+            // No registered pipeline for this step: retire the note
+            // from discovery (bookkeeping flip to step 'none', no
+            // commit/clock/wake). Left alone it would occupy a
+            // discovery slot forever: the batch is LIMIT 32 ordered
+            // by created, so 32 accumulated parked notes (text notes
+            // born at tag, audio notes past transcribe) would starve
+            // every newer note of discovery and transcription would
+            // halt silently. See Store::RetireFromDiscovery.
+            auto retired = store_.RetireFromDiscovery(id);
+            if (!retired) {
+                log_->Log(log::Level::Warn,
+                          "worker retire failed id=" + id + " err=" +
+                              retired.error().message);
+            } else {
+                log_->Log(log::Level::Debug,
+                          "worker retire id=" + id +
+                              " reason=no_pipeline step=" +
+                              n->processing.step);
+            }
             continue;
         }
         if (n->processing.status != domain::StatusPending) {

@@ -19,10 +19,11 @@ bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
 # loader translates into its "config: parse: ..." errors.
 bazel_dep(name = "tomlplusplus", version = "3.4.0.bcr.1")
 
-# JSON parsing for the phase-2 note codec (plan section 2). Serialization
-# is hand-written for byte parity with Go's encoding/json (escaping rules
-# nlohmann cannot emit): the codec's file emitter and the API's wire
-# emitter (cpp/api/json); nlohmann plays the reader role only.
+# JSON for the note codec and the API wire layer. Under the fast-path
+# contract (docs/CPP-FAST-PATH-PLAN.md section 2) nlohmann plays BOTH
+# roles: the codec's file emitter and the API's wire emitter serialize
+# through ordered_json (fixed field order, RFC 8259 output); Go
+# byte-parity is retired.
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
 
 # Structured logging (plan section 2 stack). The store and the git

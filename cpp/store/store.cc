@@ -1233,6 +1233,31 @@ std::expected<domain::Note, StoreError> Store::ResetToPending(
     return *n;
 }
 
+std::expected<domain::Note, StoreError> Store::RetireFromDiscovery(
+    const std::string& id) {
+    std::lock_guard lock(mu_);
+    // Discovery-occupancy fix (see store.h): a note whose step has no
+    // registered pipeline would occupy a discovery slot forever; the
+    // flip to 'none' drops it from DiscoverDue. Bookkeeping only,
+    // ResetToPending's shape: no clock sample, no commit, no wake.
+    auto n = read_locked(id);
+    if (!n) {
+        return std::unexpected(n.error());
+    }
+    if (n->processing.step == std::string(domain::StepNone)) {
+        return *n;  // already retired: no persist at all
+    }
+    const std::string former = n->processing.step;
+    n->processing.step = std::string(domain::StepNone);
+    if (auto pm = persist(*n, {}, "", false, false); !pm) {
+        return std::unexpected(pm.error());
+    }
+    log_->Log(log::Level::Debug,
+              "note retired from discovery id=" + n->id +
+                  " former_step=" + former);
+    return *n;
+}
+
 std::expected<domain::Note, StoreError> Store::read_locked(
     const std::string& id) {
     // store.go:193-215. The ULID gate is STRICT in C++ (disclosed in

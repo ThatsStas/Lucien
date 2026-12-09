@@ -290,6 +290,18 @@ class Store {
     std::expected<domain::Note, StoreError> ResetToPending(
         const std::string& id);
 
+    // Discovery-occupancy fix (worker seam): DiscoverDue selects pending
+    // notes whose step is not 'none' (LIMIT 32, ordered by created). A
+    // note whose step has NO registered pipeline (text notes born at
+    // tag, audio notes advanced past transcribe) would occupy a
+    // discovery slot forever: once 32 accumulate, newer real work is
+    // never discovered and transcription halts silently. This flips the
+    // step to the domain's no-step value, dropping the note from
+    // discovery. Bookkeeping only, ResetToPending's shape: no clock
+    // sample, no commit, no wake. A no-op for notes already at 'none'.
+    std::expected<domain::Note, StoreError> RetireFromDiscovery(
+        const std::string& id);
+
     // Loads a note by id. The ULID gate is the single traversal guard:
     // anything that is not a well-formed ULID can never name a note and
     // must not reach the path join (store.go:193).

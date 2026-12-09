@@ -4,12 +4,15 @@ session_id: ses_e4909094affekvmMDoy40CAqh0
 tag: lucien, cpp-port, golden-corpus
 ---
 
-# Golden corpus: byte-parity evidence
+# Golden corpus: data-compatibility fixture
 
-These note files are the serialization contract for the C++ port
-(`docs/CPP-PORT-PLAN.md` phase 0 and section 3.3). The phase-2 store codec
-must read each file, re-serialize it, and produce byte-identical output.
-They were produced by the real Go store and worker, not hand-written.
+These note files are a data-compatibility fixture for the C++ port.
+`docs/CPP-FAST-PATH-PLAN.md` superseded the byte-parity regime of
+`docs/CPP-PORT-PLAN.md`: the store codec must read each file and
+round-trip it IDEMPOTENTLY (parse, re-serialize, parse again,
+identical), but byte-identity with Go's encoder is NOT the contract —
+RFC 8259 output with HTML-significant characters raw. They were
+produced by the real Go store and worker, not hand-written.
 
 ## Provenance
 
@@ -41,7 +44,7 @@ format rules below must stay identical.
 |---|---|---|
 | `text-pristine.json` | untouched text note | nulls everywhere optional, `tags: []`, whole-second timestamps |
 | `text-patched.json` | tagged text note, then a priority edit | tag objects `{name, by}`, edited priority, content hash unchanged (only entry edits rehash) |
-| `html-escaped.json` | text note carrying `<`, `>`, `&`, quotes and non-ASCII | Go's HTML escaping (`\u003c`, `\u003e`, `\u0026`) and UTF-8 passthrough |
+| `html-escaped.json` | text note carrying `<`, `>`, `&`, quotes and non-ASCII | Go-era HTML-escaped bytes (`\u003c`, `\u003e`, `\u0026`): the codec must PARSE them; our output emits them raw (rule 8) |
 | `audio-transcribed.json` | audio note walked through the worker | transcript entry `{id, ts, kind, text}`, parked `step: tag`, buffers already deleted |
 | `trashed-note.json` | deleted note, copied from `.trash/` | a deleted note keeps its last state; deletion is the move, not a field change |
 
@@ -62,7 +65,10 @@ format rules below must stay identical.
 6. `dedup.content_hash` carries the `sha256:` prefix. Only entry edits
    recompute it; state, tag and priority edits leave it untouched.
 7. Ids are 26-character uppercase Crockford base32 ULIDs.
-8. Go's encoder escapes `<`, `>` and `&` as `\u003c`, `\u003e` and `\u0026`
-   (and U+2028/U+2029 likewise); nlohmann/json emits them raw by default.
-   The codec must reproduce Go's escaping, which `html-escaped.json` pins.
-   Non-ASCII text passes through as UTF-8.
+8. Go's encoder escaped `<`, `>` and `&` as `\u003c`, `\u003e` and
+   `\u0026` (and U+2028/U+2029 likewise). The fast-path contract
+   RETIRED reproducing that: the C++ codec emits these characters RAW
+   (RFC 8259). `html-escaped.json` therefore pins the INPUT side — the
+   codec must parse Go-era escapes — and codec_test.cc's
+   AngleBracketsAndAmpersandStayRaw pins the output side. Non-ASCII
+   text passes through as UTF-8.
