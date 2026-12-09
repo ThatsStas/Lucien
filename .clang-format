@@ -1,0 +1,7 @@
+BasedOnStyle: Google
+UseTab: Never
+IndentWidth: 4
+AllowShortIfStatementsOnASingleLine: false
+AllowShortBlocksOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AlignConsecutiveAssignments: Consecutive
