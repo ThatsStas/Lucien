@@ -57,6 +57,14 @@ bool ModeFromString(std::string_view s, Mode& out) {
         out = Mode::Delay;
         return true;
     }
+    if (s == "binary") {
+        out = Mode::Binary;
+        return true;
+    }
+    if (s == "huge") {
+        out = Mode::Huge;
+        return true;
+    }
     return false;
 }
 
@@ -74,6 +82,10 @@ std::string_view ModeName(Mode m) {
             return "refuse";
         case Mode::Delay:
             return "delay";
+        case Mode::Binary:
+            return "binary";
+        case Mode::Huge:
+            return "huge";
     }
     return "?";
 }
@@ -309,6 +321,24 @@ void StubWhisper::HandleTranscribe(const httplib::Request& req,
             res.status = 200;
             res.set_content("not json", "application/json");
             return;
+        case Mode::Binary: {
+            // Invalid UTF-8 (0xFF, 0xFE lead bytes, a lone 0x80
+            // continuation) interleaved with valid multi-byte text
+            // ("grüße"): the adapter's sanitizer must keep the valid
+            // glyphs and drop the rest without breaking persistence.
+            const std::string body =
+                std::string("\xff\xfe") + "gr\xC3\xBC" "ze\x80!";
+            res.status = 500;
+            res.set_content(body, "application/octet-stream");
+            return;
+        }
+        case Mode::Huge: {
+            // Twice the adapter's 1MB cap: the client's stream-level
+            // payload limit must reject this during transfer.
+            res.status = 200;
+            res.set_content(std::string(2u << 20, 'A'), "application/json");
+            return;
+        }
         case Mode::Delay: {
             const auto ms = delay_ms_.load();
             if (ms > 0) {

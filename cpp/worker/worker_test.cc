@@ -266,6 +266,68 @@ TEST_F(WorkerTest, Malformed2xxRetries) {
         << *after.processing.last_error;
 }
 
+// A 5xx body of invalid UTF-8: the sanitizer keeps the valid multi-byte
+// glyphs, drops the hostile bytes, and the flow completes. (Persistence
+// safety follows from the sanitizer's valid-output-by-construction:
+// nlohmann never sees an invalid byte in last_error.)
+TEST_F(WorkerTest, HostileBodySanitizedIntoLastError) {
+    stub_->SetMode(Mode::Binary);
+    const std::string id = CreateAudioNote();
+    EXPECT_EQ(worker_->Pass(), 1);
+    auto after = ReadNote(id);
+    EXPECT_EQ(after.processing.status, domain::StatusPending);
+    EXPECT_EQ(after.processing.retry_count, 1);
+    ASSERT_TRUE(after.processing.last_error.has_value());
+    EXPECT_NE(after.processing.last_error->find("gr\xC3\xBCze!"),
+              std::string::npos)
+        << *after.processing.last_error;
+    EXPECT_EQ(after.processing.last_error->find('\xff'), std::string::npos)
+        << *after.processing.last_error;
+}
+
+// The language field rides when configured (complement of the "auto"
+// omission pin in PassTranscribesAudioNote).
+TEST_F(WorkerTest, LanguageFieldEmittedWhenConfigured) {
+    config::Config cfg2 = cfg_;
+    cfg2.whisper_language = "de";
+    Worker w(*store_, *idx_, cfg2, logger_);
+    const std::string id = CreateAudioNote();
+    EXPECT_EQ(w.Pass(), 1);
+    auto reqs = stub_->Requests();
+    ASSERT_EQ(reqs.size(), 1u);
+    EXPECT_EQ(reqs[0].fields.at("language"), "de");
+}
+
+// A 2xx body past the 1MB cap: the client's stream-level payload limit
+// rejects it during transfer, so the attempt books keeping retryable.
+TEST_F(WorkerTest, OversizedBodyBookedRetryable) {
+    stub_->SetMode(Mode::Huge);
+    const std::string id = CreateAudioNote();
+    EXPECT_EQ(worker_->Pass(), 1);
+    auto after = ReadNote(id);
+    EXPECT_EQ(after.processing.status, domain::StatusPending);
+    EXPECT_EQ(after.processing.retry_count, 1);
+    ASSERT_TRUE(after.processing.next_retry_at.has_value());
+    ASSERT_TRUE(after.processing.last_error.has_value());
+    EXPECT_NE(after.processing.last_error->find("whisper:"),
+              std::string::npos)
+        << *after.processing.last_error;
+}
+
+// A buffer that is listed but unreadable (synthesized with a dangling
+// symlink under the buffer name) is PERMANENT: terminal failed, no
+// retry (DESIGN 7.1).
+TEST_F(WorkerTest, UnreadableBufferIsPermanent) {
+    const std::string id = CreateAudioNote();
+    std::filesystem::remove(dir_ / (id + ".1.m4a"));
+    std::filesystem::create_symlink(dir_ / "gone.m4a",
+                                    dir_ / (id + ".1.m4a"));
+    EXPECT_EQ(worker_->Pass(), 1);
+    auto after = ReadNote(id);
+    EXPECT_EQ(after.processing.status, domain::StatusFailed);
+    EXPECT_FALSE(after.processing.next_retry_at.has_value());
+}
+
 // A transport failure (dead port) is retryable: the note books keeping
 // with the whisper error text.
 TEST_F(WorkerTest, TransportErrorRetryable) {

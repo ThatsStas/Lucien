@@ -53,9 +53,12 @@ enum class Mode {
     Garbage,   // 200 with a non-JSON body (adapter malformed-2xx path)
     Refuse,    // 503 (connection-close analogue; see the header note)
     Delay,     // sleep(delay), then the Ok response
+    Binary,    // 500 with invalid-UTF-8 bytes mixed with valid ones
+    Huge,      // 200 with a 2MB body (oversize-response path)
 };
 
-// Parses a mode name (ok|error500|error422|garbage|refuse|delay).
+// Parses a mode name (ok|error500|error422|garbage|refuse|delay|binary|
+// huge).
 bool ModeFromString(std::string_view s, Mode& out);
 std::string_view ModeName(Mode m);
 

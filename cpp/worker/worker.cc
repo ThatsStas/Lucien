@@ -112,9 +112,9 @@ std::string SanitizeUtf8(std::string_view s) {
             ++i;
             continue;
         }
-        if ((cp >= 0xD800 && cp <= 0xDFFF) ||
-            (need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
-            (need == 3 && cp < 0x10000) || cp > 0x10FFFF) {
+        if ((acc >= 0xD800 && acc <= 0xDFFF) ||
+            (need == 1 && acc < 0x80) || (need == 2 && acc < 0x800) ||
+            (need == 3 && acc < 0x10000) || acc > 0x10FFFF) {
             ++i;  // surrogate, over-long, or out of range
             continue;
         }
@@ -228,6 +228,12 @@ class WhisperClient final {
             cli_->set_connection_timeout(kWhisperTimeoutSeconds);
             cli_->set_read_timeout(kWhisperTimeoutSeconds);
             cli_->set_write_timeout(kWhisperTimeoutSeconds);
+            // Stream-level cap: httplib buffers responses up to its
+            // own 100MB default; without this a broken or hostile
+            // endpoint could make one attempt allocate that much
+            // before the post-hoc truncation below. Enforced during
+            // streaming, the oversize body fails the Post retryable.
+            cli_->set_payload_max_length(kMaxWhisperPayload);
         } else {
             log_->Log(log::Level::Warn,
                       "whisper: unusable endpoint URL url=" + url +
@@ -400,7 +406,14 @@ Worker::Worker(store::Store& store, index::Index& idx,
     });
 }
 
-Worker::~Worker() { Stop(); }
+Worker::~Worker() {
+    Stop();
+    // Detach the store's wake hook: its lambda captures this. Every
+    // shipped wiring tears down in a safe order (listener, then
+    // worker, then store), but detaching removes the dangling-capture
+    // trap from any future reorder.
+    store_.SetWorkerWake(nullptr);
+}
 
 void Worker::Register(const std::string& step, StepFunc fn) {
     std::lock_guard lock(mu_);
