@@ -31,6 +31,7 @@
 
 #include "api/json.h"
 #include "domain/note.h"
+#include "jsonutil/jsonutil.h"
 #include "store/codec.h"
 #include "third_party/sha256/sha256.h"
 
@@ -590,6 +591,11 @@ std::expected<std::optional<long long>, std::string> GetOptIntField(
 // Duplicate keys are last-wins; unknown members are ignored.
 std::expected<CreateJsonReq, std::string> DecodeCreateJSON(std::string_view body) {
     CreateJsonReq req;
+    // Depth-budget guard before the unlimited-recursion parser
+    // (jsonutil.h): a hostile deep body answers the same blunt 400.
+    if (jsonutil::ExceedsNestingBudget(body)) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
     nlohmann::json doc;
     try {
         doc = nlohmann::json::parse(body);
@@ -695,6 +701,11 @@ std::expected<std::vector<domain::Tag>, std::string> ParseTagsField(
     std::string_view v) {
     if (v.empty()) {
         return std::vector<domain::Tag>{};
+    }
+    // Depth-budget guard (jsonutil.h): the same blunt shape error the
+    // parse failure answers.
+    if (jsonutil::ExceedsNestingBudget(v)) {
+        return std::unexpected(std::string(kBadTagsShape));
     }
     nlohmann::json parsed;
     try {
@@ -939,6 +950,10 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res,
 // ignored per the create contract); absent reads as not provided.
 std::expected<std::optional<std::string>, std::string> DecodeAppendJSON(
     std::string_view body) {
+    // Depth-budget guard (jsonutil.h).
+    if (jsonutil::ExceedsNestingBudget(body)) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
     nlohmann::json doc;
     try {
         doc = nlohmann::json::parse(body);
@@ -1055,6 +1070,10 @@ struct PatchJsonReq {
 std::expected<PatchJsonReq, std::string> DecodePatchJSON(
     std::string_view body) {
     PatchJsonReq req;
+    // Depth-budget guard (jsonutil.h).
+    if (jsonutil::ExceedsNestingBudget(body)) {
+        return std::unexpected(std::string("invalid JSON body"));
+    }
     nlohmann::json doc;
     try {
         doc = nlohmann::json::parse(body);

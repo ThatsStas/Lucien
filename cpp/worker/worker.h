@@ -10,8 +10,10 @@
 // JOINS it. The store's wake hook (registered in the constructor) signals
 // the loop's condition variable from whichever thread mutated a note. An
 // in-flight whisper request cannot be cancelled mid-call (httplib offers no
-// per-request cancellation); Stop() therefore waits for it, bounded by the
-// adapter's 10-minute timeout — disclosed.
+// per-request cancellation); Stop() therefore waits for it. The bound is
+// the adapter's PER-PHASE timeouts (connection, read, write, each 10
+// minutes), so a pathological stalled attempt spans up to ~30 minutes —
+// disclosed.
 
 #ifndef LUCIEN_WORKER_WORKER_H
 #define LUCIEN_WORKER_WORKER_H

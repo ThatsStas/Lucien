@@ -1,5 +1,7 @@
 #include "codec.h"
 
+#include "jsonutil/jsonutil.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -347,6 +349,13 @@ std::expected<Note, std::string> DeserializeNote(std::string_view text) {
             throw CodecError("invalid JSON document: leading BOM");
         }
         json doc;
+        // Depth-budget guard (jsonutil.h): a damaged or hostile note
+        // file must not take the process down through the parser's
+        // unlimited recursion.
+        if (jsonutil::ExceedsNestingBudget(text)) {
+            throw CodecError(
+                "invalid JSON document: nesting depth over budget");
+        }
         try {
             doc = json::parse(std::string(text));
         } catch (const json::exception& e) {

@@ -314,6 +314,23 @@ TEST_F(WorkerTest, OversizedBodyBookedRetryable) {
         << *after.processing.last_error;
 }
 
+// A 2xx body whose nesting blows the depth budget: the guard rejects
+// it BEFORE the parser's unlimited recursion (otherwise a hostile deep
+// body would SIGSEGV the process). Retryable malformed, like any other
+// contract break.
+TEST_F(WorkerTest, DeepNestingBodyBookedRetryable) {
+    stub_->SetMode(Mode::Deepnest);
+    const std::string id = CreateAudioNote();
+    EXPECT_EQ(worker_->Pass(), 1);
+    auto after = ReadNote(id);
+    EXPECT_EQ(after.processing.status, domain::StatusPending);
+    EXPECT_EQ(after.processing.retry_count, 1);
+    ASSERT_TRUE(after.processing.last_error.has_value());
+    EXPECT_NE(after.processing.last_error->find("malformed response"),
+              std::string::npos)
+        << *after.processing.last_error;
+}
+
 // A buffer that is listed but unreadable (synthesized with a dangling
 // symlink under the buffer name) is PERMANENT: terminal failed, no
 // retry (DESIGN 7.1).

@@ -1,0 +1,20 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# Shared JSON depth-budget guard (see jsonutil.h): every site parsing
+# externally influenced bytes checks the nesting budget before handing
+# the body to nlohmann's unlimited-recursion parser.
+
+cc_library(
+    name = "jsonutil",
+    hdrs = ["jsonutil.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "jsonutil_test",
+    srcs = ["jsonutil_test.cc"],
+    deps = [
+        ":jsonutil",
+        "@googletest//:gtest_main",
+    ],
+)

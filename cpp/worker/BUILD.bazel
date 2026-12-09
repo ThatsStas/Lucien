@@ -16,6 +16,7 @@ cc_library(
         "//config:config",
         "//domain:domain",
         "//index:index",
+        "//jsonutil:jsonutil",
         "//log:log",
         "//store:codec",  # FormatTimestamp: the idle-sleep next_due line
         "//store:store",

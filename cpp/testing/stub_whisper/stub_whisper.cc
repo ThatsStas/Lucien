@@ -65,6 +65,10 @@ bool ModeFromString(std::string_view s, Mode& out) {
         out = Mode::Huge;
         return true;
     }
+    if (s == "deepnest") {
+        out = Mode::Deepnest;
+        return true;
+    }
     return false;
 }
 
@@ -86,6 +90,8 @@ std::string_view ModeName(Mode m) {
             return "binary";
         case Mode::Huge:
             return "huge";
+        case Mode::Deepnest:
+            return "deepnest";
     }
     return "?";
 }
@@ -123,7 +129,8 @@ class StubWhisper::Impl {
                 Respond(res, 400, nlohmann::json{
                                       {"detail",
                                        "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay"},
+                                       "garbage|refuse|delay|binary|"
+                                       "huge|deepnest"},
                                   });
                 return;
             }
@@ -133,7 +140,8 @@ class StubWhisper::Impl {
                 Respond(res, 400, nlohmann::json{
                                       {"detail",
                                        "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay"},
+                                       "garbage|refuse|delay|binary|"
+                                       "huge|deepnest"},
                                   });
                 return;
             }
@@ -143,7 +151,8 @@ class StubWhisper::Impl {
                 Respond(res, 400, nlohmann::json{
                                       {"detail",
                                        "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay"},
+                                       "garbage|refuse|delay|binary|"
+                                       "huge|deepnest"},
                                   });
                 return;
             }
@@ -337,6 +346,13 @@ void StubWhisper::HandleTranscribe(const httplib::Request& req,
             // payload limit must reject this during transfer.
             res.status = 200;
             res.set_content(std::string(2u << 20, 'A'), "application/json");
+            return;
+        }
+        case Mode::Deepnest: {
+            // Far past the adapter's nesting budget: the depth guard
+            // must reject this BEFORE the parser's unlimited recursion.
+            res.status = 200;
+            res.set_content(std::string(50000, '['), "application/json");
             return;
         }
         case Mode::Delay: {

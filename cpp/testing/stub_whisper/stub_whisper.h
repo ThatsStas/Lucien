@@ -55,10 +55,11 @@ enum class Mode {
     Delay,     // sleep(delay), then the Ok response
     Binary,    // 500 with invalid-UTF-8 bytes mixed with valid ones
     Huge,      // 200 with a 2MB body (oversize-response path)
+    Deepnest,  // 200 with ~50k nested "[" (depth-budget guard path)
 };
 
 // Parses a mode name (ok|error500|error422|garbage|refuse|delay|binary|
-// huge).
+// huge|deepnest).
 bool ModeFromString(std::string_view s, Mode& out);
 std::string_view ModeName(Mode m);
 

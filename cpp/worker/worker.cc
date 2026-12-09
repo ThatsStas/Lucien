@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "jsonutil/jsonutil.h"
 #include "store/codec.h"  // FormatTimestamp: the idle-sleep next_due line
 
 namespace lucien::worker {
@@ -346,6 +347,12 @@ class WhisperClient final {
                 true});
         }
 
+        // Depth-budget guard (jsonutil.h): nlohmann's parser has no
+        // recursion limit, so a hostile deep 2xx body would kill the
+        // process. Bail to the same retryable malformed path.
+        if (jsonutil::ExceedsNestingBudget(payload)) {
+            return malformed("nesting depth over budget");
+        }
         nlohmann::json doc;
         try {
             doc = nlohmann::json::parse(payload);

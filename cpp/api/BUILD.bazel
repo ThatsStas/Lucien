@@ -22,6 +22,7 @@ cc_library(
     deps = [
         "//config:config",
         "//index:index",
+        "//jsonutil:jsonutil",  # depth-budget guard before every parse
         "//log:log",
         "//store:codec",  # FormatTimestamp + ParseTimestamp: the API's
                           # time renderers ride the audited codec

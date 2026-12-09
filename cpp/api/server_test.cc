@@ -878,6 +878,25 @@ TEST_F(ApiTest, CreateInputContractAtBoundary) {
     ASSERT_EQ(r.status, 201) << r.body;
 }
 
+// Depth-budget guard (jsonutil): nlohmann's parser has no recursion
+// limit, so a deep hostile body must be rejected BEFORE parsing.
+// Over-budget answers the same blunt 400; under-budget nesting inside
+// an ignored member still decodes and creates.
+TEST_F(ApiTest, DeepNestingBudgetGuard) {
+    auto r = Req("POST", "/v1/notes", std::string(20000, '['),
+                 "application/json", Authed());
+    EXPECT_EQ(r.status, 400) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
+
+    // Under budget: deep but VALID nesting inside an ignored member
+    // decodes and creates (bracket balance verified offline; peak
+    // depth 9, far under the 10000 budget).
+    r = Req("POST", "/v1/notes",
+            "{\"text\":\"x\",\"junk\":[[[[[[[[]]]]]]]]}",
+            "application/json", Authed());
+    ASSERT_EQ(r.status, 201) << r.body;
+}
+
 // storeErr's Corrupt arm (server.go:550-552): 500 envelope plus the
 // ERROR log line. The other arms (conflict, 415, default) ride the
 // mutation slices 4.3-4.5, where their triggers live.

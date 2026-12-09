@@ -10,6 +10,7 @@ cc_library(
     hdrs = ["codec.h"],
     deps = [
         "//domain:domain",
+        "//jsonutil:jsonutil",
         "@nlohmann_json//:json",
     ],
     visibility = ["//visibility:public"],
