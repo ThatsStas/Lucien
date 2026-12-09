@@ -18,7 +18,8 @@ namespace lucien::ulid {
 using Id = std::array<unsigned char, 16>;
 
 // The Crockford base32 alphabet (no I, L, O, U) and the encoded length.
-inline constexpr std::string_view kEncoding = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+inline constexpr std::string_view kEncoding =
+    "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 constexpr std::size_t kEncodedSize = 26;
 
 // Largest representable millisecond timestamp (2^48 - 1).
@@ -44,22 +45,22 @@ enum class Error {
 // RandomSource (the OS CSPRNG, the crand.Reader role); tests use
 // FixedSource for determinism.
 class EntropySource {
-  public:
-    virtual ~EntropySource() = default;
+   public:
+    virtual ~EntropySource()                        = default;
     virtual void Fill(std::span<unsigned char> out) = 0;
 };
 
 class RandomSource final : public EntropySource {
-  public:
+   public:
     void Fill(std::span<unsigned char> out) override;
 };
 
 class FixedSource final : public EntropySource {
-  public:
+   public:
     explicit FixedSource(std::array<unsigned char, 10> pattern = {});
     void Fill(std::span<unsigned char> out) override;
 
-  private:
+   private:
     std::array<unsigned char, 10> pattern_;
 };
 
@@ -73,14 +74,15 @@ class FixedSource final : public EntropySource {
 // store operations (plan section 3.4), landing in phase 2, which will
 // serialize callers.
 class MonotonicEntropy {
-  public:
+   public:
     explicit MonotonicEntropy(EntropySource& source, uint64_t inc = 0);
 
     // Fills out with ten monotonic bytes for the given millisecond.
     // out must be exactly 10 bytes (the contract the Id layout guarantees).
-    std::expected<void, Error> FillMonotonic(uint64_t ms, std::span<unsigned char> out);
+    std::expected<void, Error> FillMonotonic(uint64_t ms,
+                                             std::span<unsigned char> out);
 
-  private:
+   private:
     // Uniform random increment in [1, inc_], rejection-sampled from the
     // source exactly like oklog's MonotonicEntropy.random().
     uint64_t SampleIncrement();
@@ -88,8 +90,8 @@ class MonotonicEntropy {
     EntropySource& source_;
     uint64_t inc_;
     uint64_t prev_ms_ = 0;
-    uint16_t hi_ = 0;
-    uint64_t lo_ = 0;
+    uint16_t hi_      = 0;
+    uint64_t lo_      = 0;
 };
 
 // New builds an id from a Unix-millisecond timestamp and entropy: fresh

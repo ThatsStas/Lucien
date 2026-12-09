@@ -7,22 +7,22 @@
 
 #include "worker/worker.h"
 
-#include <algorithm>
 #include <arpa/inet.h>
+#include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
-
-#include <gtest/gtest.h>
 
 #include "config/config.h"
 #include "domain/note.h"
@@ -50,22 +50,22 @@ int DeadPort() {
     if (fd < 0) {
         return 0;
     }
-    sockaddr_in addr {};
-    addr.sin_family = AF_INET;
+    sockaddr_in addr{};
+    addr.sin_family      = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;  // kernel-chosen ephemeral port
-    socklen_t alen = sizeof(addr);
-    const bool ok = ::bind(fd, reinterpret_cast<const sockaddr*>(&addr),
-                           sizeof(addr)) == 0 &&
-                    ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr),
-                                  &alen) == 0;
+    addr.sin_port        = 0;  // kernel-chosen ephemeral port
+    socklen_t alen       = sizeof(addr);
+    const bool ok =
+        ::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) ==
+            0 &&
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &alen) == 0;
     const int port = ok ? ntohs(addr.sin_port) : 0;
     ::close(fd);
     return port;
 }
 
 class WorkerTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-worker-" + std::to_string(::getpid()) + "-" +
@@ -73,25 +73,25 @@ class WorkerTest : public ::testing::Test {
         fs::create_directories(dir_);
         auto idx = index::Index::Open(dir_ / "index.sqlite");
         ASSERT_TRUE(idx.has_value()) << (idx ? "" : idx.error().message);
-        idx_ = std::move(*idx);
+        idx_   = std::move(*idx);
         store_ = std::make_unique<store::Store>(dir_, vcs_, *idx_);
         ASSERT_TRUE(store_->Init().has_value());
 
-        stub_ = std::make_unique<StubWhisper>();
+        stub_          = std::make_unique<StubWhisper>();
         const int port = stub_->Start();
         ASSERT_GT(port, 0);
 
-        cfg_ = config::Config{};
-        cfg_.notes_dir = dir_.string();
-        cfg_.index_path = (dir_ / "index.sqlite").string();
-        cfg_.whisper_url = stub_->url();
-        cfg_.whisper_language = "auto";
-        cfg_.backoff_base_seconds = 1;
-        cfg_.backoff_factor = 2;
-        cfg_.backoff_cap_seconds = 8;
-        cfg_.max_retries = 3;
+        cfg_                          = config::Config{};
+        cfg_.notes_dir                = dir_.string();
+        cfg_.index_path               = (dir_ / "index.sqlite").string();
+        cfg_.whisper_url              = stub_->url();
+        cfg_.whisper_language         = "auto";
+        cfg_.backoff_base_seconds     = 1;
+        cfg_.backoff_factor           = 2;
+        cfg_.backoff_cap_seconds      = 8;
+        cfg_.max_retries              = 3;
         cfg_.worker_idle_poll_seconds = 1;
-        cfg_.max_upload_mb = 5;
+        cfg_.max_upload_mb            = 5;
 
         // Quiet during tests: only real errors surface.
         logger_ = log::Stderr(log::Level::Error);
@@ -121,9 +121,9 @@ class WorkerTest : public ::testing::Test {
             audio.push_back(
                 static_cast<std::byte>(static_cast<unsigned char>(c)));
         }
-        req.audio = std::move(audio);
+        req.audio     = std::move(audio);
         req.audio_ext = "m4a";
-        auto created = store_->Create(req);
+        auto created  = store_->Create(req);
         EXPECT_TRUE(created.has_value())
             << (created ? "" : created.error().message);
         return created ? created->id : std::string();
@@ -153,7 +153,7 @@ class WorkerTest : public ::testing::Test {
 // because "auto" omits the field).
 TEST_F(WorkerTest, PassTranscribesAudioNote) {
     const std::string id = CreateAudioNote("fake audio");
-    auto before = ReadNote(id);
+    auto before          = ReadNote(id);
     ASSERT_EQ(before.processing.step, domain::StepTranscribe);
     ASSERT_EQ(before.processing.status, domain::StatusPending);
 
@@ -235,8 +235,8 @@ TEST_F(WorkerTest, Permanent422MarksFailed) {
 TEST_F(WorkerTest, RetryCapTerminalizes) {
     stub_->SetMode(Mode::Error500);
     const std::string id = CreateAudioNote();
-    config::Config cfg2 = cfg_;
-    cfg2.max_retries = 1;
+    config::Config cfg2  = cfg_;
+    cfg2.max_retries     = 1;
     Worker w(*store_, *idx_, cfg2, logger_);
 
     EXPECT_EQ(w.Pass(), 1);
@@ -290,7 +290,7 @@ TEST_F(WorkerTest, HostileBodySanitizedIntoLastError) {
 // The language field rides when configured (complement of the "auto"
 // omission pin in PassTranscribesAudioNote).
 TEST_F(WorkerTest, LanguageFieldEmittedWhenConfigured) {
-    config::Config cfg2 = cfg_;
+    config::Config cfg2   = cfg_;
     cfg2.whisper_language = "de";
     Worker w(*store_, *idx_, cfg2, logger_);
     const std::string id = CreateAudioNote();
@@ -311,8 +311,7 @@ TEST_F(WorkerTest, OversizedBodyBookedRetryable) {
     EXPECT_EQ(after.processing.retry_count, 1);
     ASSERT_TRUE(after.processing.next_retry_at.has_value());
     ASSERT_TRUE(after.processing.last_error.has_value());
-    EXPECT_NE(after.processing.last_error->find("whisper:"),
-              std::string::npos)
+    EXPECT_NE(after.processing.last_error->find("whisper:"), std::string::npos)
         << *after.processing.last_error;
 }
 
@@ -339,8 +338,7 @@ TEST_F(WorkerTest, DeepNestingBodyBookedRetryable) {
 TEST_F(WorkerTest, UnreadableBufferIsPermanent) {
     const std::string id = CreateAudioNote();
     std::filesystem::remove(dir_ / (id + ".1.m4a"));
-    std::filesystem::create_symlink(dir_ / "gone.m4a",
-                                    dir_ / (id + ".1.m4a"));
+    std::filesystem::create_symlink(dir_ / "gone.m4a", dir_ / (id + ".1.m4a"));
     EXPECT_EQ(worker_->Pass(), 1);
     auto after = ReadNote(id);
     EXPECT_EQ(after.processing.status, domain::StatusFailed);
@@ -353,7 +351,7 @@ TEST_F(WorkerTest, TransportErrorRetryable) {
     const int dead_port = DeadPort();
     ASSERT_GT(dead_port, 0);
     config::Config cfg2 = cfg_;
-    cfg2.whisper_url = "http://127.0.0.1:" + std::to_string(dead_port);
+    cfg2.whisper_url    = "http://127.0.0.1:" + std::to_string(dead_port);
     Worker w(*store_, *idx_, cfg2, logger_);
 
     const std::string id = CreateAudioNote();
@@ -363,8 +361,7 @@ TEST_F(WorkerTest, TransportErrorRetryable) {
     EXPECT_EQ(after.processing.retry_count, 1);
     ASSERT_TRUE(after.processing.next_retry_at.has_value());
     ASSERT_TRUE(after.processing.last_error.has_value());
-    EXPECT_NE(after.processing.last_error->find("whisper:"),
-              std::string::npos)
+    EXPECT_NE(after.processing.last_error->find("whisper:"), std::string::npos)
         << *after.processing.last_error;
 }
 
@@ -398,8 +395,8 @@ TEST_F(WorkerTest, MultiBufferOrder) {
 TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
     store::CreateRequest req;
     req.source_kind = "text";
-    req.text = "hello";
-    auto created = store_->Create(req);
+    req.text        = "hello";
+    auto created    = store_->Create(req);
     ASSERT_TRUE(created.has_value());
     const std::string id = created->id;
 
@@ -415,8 +412,7 @@ TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
     // and it reconciles the index row (self-healing a partial persist
     // failure that left the file retired but the index stale).
     auto again = store_->RetireFromDiscovery(id);
-    EXPECT_TRUE(again.has_value())
-        << (again ? "" : again.error().message);
+    EXPECT_TRUE(again.has_value()) << (again ? "" : again.error().message);
     if (again) {
         EXPECT_EQ(again->processing.step, std::string(domain::StepNone));
     }
@@ -435,14 +431,14 @@ TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
 TEST_F(WorkerTest, RetirementHealsStaleIndexRow) {
     store::CreateRequest req;
     req.source_kind = "text";
-    req.text = "stale row";
-    auto created = store_->Create(req);
+    req.text        = "stale row";
+    auto created    = store_->Create(req);
     ASSERT_TRUE(created.has_value());
     const std::string id = created->id;
 
     // Crash-window shape: the file says 'none', the index row still
     // says 'tag'. Serialize a mutated copy straight over the file.
-    domain::Note diverged = *created;
+    domain::Note diverged    = *created;
     diverged.processing.step = std::string(domain::StepNone);
     std::ofstream out(dir_ / (id + ".json"), std::ios::trunc);
     ASSERT_TRUE(out.good());
@@ -456,8 +452,7 @@ TEST_F(WorkerTest, RetirementHealsStaleIndexRow) {
 
     // The heal: one retirement call reconciles the row from the file.
     auto healed = store_->RetireFromDiscovery(id);
-    ASSERT_TRUE(healed.has_value())
-        << (healed ? "" : healed.error().message);
+    ASSERT_TRUE(healed.has_value()) << (healed ? "" : healed.error().message);
     if (healed) {
         EXPECT_EQ(healed->processing.step, std::string(domain::StepNone));
     }
@@ -477,8 +472,8 @@ TEST_F(WorkerTest, ParkedNotesDoNotStarveDiscovery) {
     for (int i = 0; i < 33; ++i) {
         store::CreateRequest req;
         req.source_kind = "text";
-        req.text = "parked " + std::to_string(i);
-        auto created = store_->Create(req);
+        req.text        = "parked " + std::to_string(i);
+        auto created    = store_->Create(req);
         ASSERT_TRUE(created.has_value());
     }
     const std::string audio = CreateAudioNote();
@@ -497,7 +492,7 @@ TEST_F(WorkerTest, ParkedNotesDoNotStarveDiscovery) {
 // process) goes back to pending.
 TEST_F(WorkerTest, BootRecoveryResetsRunning) {
     const std::string id = CreateAudioNote();
-    auto claimed = store_->Claim(id);
+    auto claimed         = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value());
     ASSERT_EQ(claimed->processing.status, domain::StatusRunning);
 
@@ -512,8 +507,8 @@ TEST_F(WorkerTest, BootRecoveryResetsRunning) {
 TEST_F(WorkerTest, BootRecoverySweepsStrayBuffers) {
     store::CreateRequest req;
     req.source_kind = "text";
-    req.text = "x";
-    auto created = store_->Create(req);
+    req.text        = "x";
+    auto created    = store_->Create(req);
     ASSERT_TRUE(created.has_value());
     const std::string id = created->id;
     {
@@ -540,7 +535,7 @@ TEST_F(WorkerTest, LoopWakeProcessesNewNote) {
     for (int i = 0; i < 100 && !done; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         auto n = store_->Read(id);
-        done = n.has_value() && !n->entries.empty();
+        done   = n.has_value() && !n->entries.empty();
     }
     worker_->Stop();
     ASSERT_TRUE(done) << "the loop never processed the wake";
@@ -557,7 +552,7 @@ TEST_F(WorkerTest, BackoffMath) {
     EXPECT_EQ(worker_->BackoffSeconds(3), std::chrono::seconds(8));
     EXPECT_EQ(worker_->BackoffSeconds(10), std::chrono::seconds(8));
 
-    config::Config cfg2 = cfg_;
+    config::Config cfg2       = cfg_;
     cfg2.backoff_base_seconds = 0;
     Worker w(*store_, *idx_, cfg2, logger_);
     // A misconfigured zero base can never hot-loop the runner.

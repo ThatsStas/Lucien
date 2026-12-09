@@ -11,6 +11,8 @@
 
 #include "index/index.h"
 
+#include <gtest/gtest.h>
+#include <sqlite3.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -22,18 +24,14 @@
 #include <string>
 #include <vector>
 
-#include <sqlite3.h>
-
 #include "domain/note.h"
 #include "store/content_hash.h"
-
-#include <gtest/gtest.h>
 
 namespace lucien::index {
 namespace {
 
 namespace fs = std::filesystem;
-using Clock = std::chrono::system_clock;
+using Clock  = std::chrono::system_clock;
 
 // 2026-01-01T12:00:00Z, verified against GNU date (index_test.go:22).
 constexpr std::int64_t kBaseEpochSec = 1767268800;
@@ -46,7 +44,8 @@ std::string ScalarSql(const fs::path& db, const std::string& q) {
     sqlite3* h = nullptr;
     if (sqlite3_open(db.c_str(), &h) != SQLITE_OK) {
         ADD_FAILURE() << "probe open failed: " << db;
-        if (h) sqlite3_close(h);
+        if (h)
+            sqlite3_close(h);
         return "";
     }
     std::string out;
@@ -54,7 +53,7 @@ std::string ScalarSql(const fs::path& db, const std::string& q) {
     if (sqlite3_prepare_v2(h, q.c_str(), -1, &st, nullptr) == SQLITE_OK) {
         if (sqlite3_step(st) == SQLITE_ROW) {
             const auto* txt = sqlite3_column_text(st, 0);
-            out = txt ? reinterpret_cast<const char*>(txt) : "";
+            out             = txt ? reinterpret_cast<const char*>(txt) : "";
         }
         sqlite3_finalize(st);
     } else {
@@ -70,25 +69,24 @@ std::string ScalarSql(const fs::path& db, const std::string& q) {
 domain::Note MkNote(const std::string& id, long created_offset,
                     std::vector<std::string> entries) {
     domain::Note n;
-    n.id = id;
-    n.created = kBase + std::chrono::seconds(created_offset);
-    n.modified = n.created;
-    n.state = "inbox";
-    n.state_changed_at = kBase;
-    n.source.kind = "text";
-    n.processing.step = std::string(domain::StepTag);
+    n.id                = id;
+    n.created           = kBase + std::chrono::seconds(created_offset);
+    n.modified          = n.created;
+    n.state             = "inbox";
+    n.state_changed_at  = kBase;
+    n.source.kind       = "text";
+    n.processing.step   = std::string(domain::StepTag);
     n.processing.status = std::string(domain::StatusPending);
-    int i = 0;
+    int i               = 0;
     for (const auto& e : entries) {
-        n.entries.push_back(
-            domain::Entry{++i, n.created, "text", e});
+        n.entries.push_back(domain::Entry{++i, n.created, "text", e});
     }
     n.dedup.content_hash = store::ContentHash(n.entries);
     return n;
 }
 
 class IndexTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-index-" + std::to_string(::getpid()) + "-" +
@@ -118,10 +116,12 @@ TEST_F(IndexTest, OpenCreatesSchemaAndPinsPragmas) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
     for (const char* want : {"notes", "tags", "entries_fts", "embeddings"}) {
-        EXPECT_EQ(ScalarSql(DbPath(),
-                            std::string("SELECT name FROM sqlite_master WHERE name = '") +
-                                want + "'"),
-                  want)
+        EXPECT_EQ(
+            ScalarSql(
+                DbPath(),
+                std::string("SELECT name FROM sqlite_master WHERE name = '") +
+                    want + "'"),
+            want)
             << "table " << want << " missing";
     }
     EXPECT_GE(std::stoi(ScalarSql(
@@ -147,11 +147,12 @@ TEST_F(IndexTest, UpsertWritesFilterRowTagsAndEntries) {
     ASSERT_TRUE(x != nullptr);
     // 250 runes of "a-umlaut" (UTF-8 C3 A4), the Go fixture's long entry.
     std::string long_entry;
-    for (int i = 0; i < 250; ++i) long_entry += "\xc3\xa4";
-    auto n = MkNote("01A", 0, {long_entry, "second entry"});
-    n.state = "todo";
-    n.priority = 3;
-    n.tags = {{"kernel", "agent"}, {"idea", "human"}};
+    for (int i = 0; i < 250; ++i)
+        long_entry += "\xc3\xa4";
+    auto n           = MkNote("01A", 0, {long_entry, "second entry"});
+    n.state          = "todo";
+    n.priority       = 3;
+    n.tags           = {{"kernel", "agent"}, {"idea", "human"}};
     n.dedup.url_hash = "uh1";
     EXPECT_TRUE(x->Upsert(n).has_value());
 
@@ -170,17 +171,21 @@ TEST_F(IndexTest, UpsertWritesFilterRowTagsAndEntries) {
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT processing_step FROM notes"), "tag");
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT processing_status FROM notes"),
               "pending");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM notes WHERE next_retry_at IS NULL "
-                        "AND remind_at IS NULL AND defer_until IS NULL"),
-              "1");
+    EXPECT_EQ(
+        ScalarSql(DbPath(),
+                  "SELECT count(*) FROM notes WHERE next_retry_at IS NULL "
+                  "AND remind_at IS NULL AND defer_until IS NULL"),
+        "1");
     // Tags in insertion order (the read side replays them by rowid).
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM tags"), "2");
+    EXPECT_EQ(
+        ScalarSql(
+            DbPath(),
+            "SELECT tag FROM tags WHERE rowid = (SELECT MIN(rowid) FROM tags)"),
+        "kernel");
     EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT tag FROM tags WHERE rowid = (SELECT MIN(rowid) FROM tags)"),
-              "kernel");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT tag_by FROM tags WHERE rowid = (SELECT MAX(rowid) FROM tags)"),
+                        "SELECT tag_by FROM tags WHERE rowid = (SELECT "
+                        "MAX(rowid) FROM tags)"),
               "human");
     // Entries: decimal entry ids, both texts present.
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM entries_fts"), "2");
@@ -188,9 +193,11 @@ TEST_F(IndexTest, UpsertWritesFilterRowTagsAndEntries) {
                         "SELECT entry_id FROM entries_fts WHERE rowid = "
                         "(SELECT MIN(rowid) FROM entries_fts)"),
               "1");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM entries_fts WHERE text LIKE '%second entry'"),
-              "1");
+    EXPECT_EQ(
+        ScalarSql(
+            DbPath(),
+            "SELECT count(*) FROM entries_fts WHERE text LIKE '%second entry'"),
+        "1");
 }
 
 // index.go:130-132: an EMPTY-STRING url_hash stores NULL, a set one
@@ -198,7 +205,7 @@ TEST_F(IndexTest, UpsertWritesFilterRowTagsAndEntries) {
 TEST_F(IndexTest, UpsertEmptyUrlHashStoresNull) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
-    auto n = MkNote("01A", 0, {"alpha"});
+    auto n           = MkNote("01A", 0, {"alpha"});
     n.dedup.url_hash = "";
     EXPECT_TRUE(x->Upsert(n).has_value());
     EXPECT_EQ(ScalarSql(DbPath(),
@@ -218,9 +225,9 @@ TEST_F(IndexTest, UpsertReplacesPriorRows) {
     auto n = MkNote("01A", 0, {"alpha", "beta"});
     n.tags = {{"old", "human"}};
     EXPECT_TRUE(x->Upsert(n).has_value());
-    n.state = "done";
-    n.tags = {{"new", "agent"}};
-    n.entries = {domain::Entry{1, n.created, "text", "gamma only"}};
+    n.state              = "done";
+    n.tags               = {{"new", "agent"}};
+    n.entries            = {domain::Entry{1, n.created, "text", "gamma only"}};
     n.dedup.content_hash = store::ContentHash(n.entries);
     EXPECT_TRUE(x->Upsert(n).has_value());
 
@@ -229,12 +236,14 @@ TEST_F(IndexTest, UpsertReplacesPriorRows) {
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM tags"), "1");
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT tag FROM tags"), "new");
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM entries_fts"), "1");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM entries_fts WHERE text LIKE 'alpha%'"),
-              "0");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM entries_fts WHERE text = 'gamma only'"),
-              "1");
+    EXPECT_EQ(
+        ScalarSql(DbPath(),
+                  "SELECT count(*) FROM entries_fts WHERE text LIKE 'alpha%'"),
+        "0");
+    EXPECT_EQ(
+        ScalarSql(DbPath(),
+                  "SELECT count(*) FROM entries_fts WHERE text = 'gamma only'"),
+        "1");
 }
 
 // TestRemove (index_test.go:154-172) extended to pin removeIn's fourth
@@ -259,9 +268,9 @@ TEST_F(IndexTest, RemoveDropsEveryTableAndIsIdempotent) {
     EXPECT_TRUE(x->Remove("01A").has_value());
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM notes"), "1");
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT id FROM notes"), "01B");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM tags WHERE note_id='01A'"),
-              "0");
+    EXPECT_EQ(
+        ScalarSql(DbPath(), "SELECT count(*) FROM tags WHERE note_id='01A'"),
+        "0");
     EXPECT_EQ(ScalarSql(DbPath(),
                         "SELECT count(*) FROM entries_fts WHERE note_id='01A'"),
               "0");
@@ -280,43 +289,44 @@ TEST_F(IndexTest, ReindexDropsGhostsAndRebuilds) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
     for (int i = 0; i < 3; ++i) {
-        EXPECT_TRUE(
-            x->Upsert(MkNote("N" + std::to_string(i), i,
-                             {"text " + std::to_string(i)}))
-                .has_value());
+        EXPECT_TRUE(x->Upsert(MkNote("N" + std::to_string(i), i,
+                                     {"text " + std::to_string(i)}))
+                        .has_value());
     }
     EXPECT_TRUE(x->Upsert(MkNote("GHOST", 0, {"phantom"})).has_value());
     std::vector<domain::Note> notes;
     for (int i = 0; i < 3; ++i) {
-        auto n = MkNote("N" + std::to_string(i), i,
-                        {"text " + std::to_string(i)});
-        if (i == 2) n.state = "done";  // changed on disk since upsert
+        auto n =
+            MkNote("N" + std::to_string(i), i, {"text " + std::to_string(i)});
+        if (i == 2)
+            n.state = "done";  // changed on disk since upsert
         notes.push_back(std::move(n));
     }
     auto rc = x->Reindex(notes);
     ASSERT_TRUE(rc.has_value()) << (rc ? "" : rc.error().message);
     EXPECT_EQ(*rc, 3);
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT count(*) FROM notes"), "3");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM notes WHERE id='GHOST'"),
-              "0");
+    EXPECT_EQ(
+        ScalarSql(DbPath(), "SELECT count(*) FROM notes WHERE id='GHOST'"),
+        "0");
     EXPECT_EQ(ScalarSql(DbPath(), "SELECT state FROM notes WHERE id='N2'"),
               "done");
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT count(*) FROM entries_fts WHERE text LIKE 'phantom%'"),
-              "0");
+    EXPECT_EQ(
+        ScalarSql(
+            DbPath(),
+            "SELECT count(*) FROM entries_fts WHERE text LIKE 'phantom%'"),
+        "0");
 }
 
 // Open creates the parent chain privately (index.go:35: MkdirAll 0700):
 // every CREATED level holds owner-only under any umask.
 TEST_F(IndexTest, OpenCreatesParentChainAt0700) {
     const fs::path deep = dir_ / "deep" / "nested";
-    auto x = Index::Open(deep / "index.sqlite");
+    auto x              = Index::Open(deep / "index.sqlite");
     ASSERT_TRUE(x.has_value()) << (x ? "" : x.error().message);
     for (const fs::path& p : {dir_ / "deep", deep}) {
         const auto perms = fs::status(p).permissions();
-        EXPECT_EQ(perms, fs::perms::owner_all)
-            << p << " not owner-only";
+        EXPECT_EQ(perms, fs::perms::owner_all) << p << " not owner-only";
     }
 }
 
@@ -343,19 +353,17 @@ TEST_F(IndexTest, OpenJunkFileFailsCleanlyWithoutDoubleClose) {
 TEST_F(IndexTest, DbTimestampsDropFractionsAndFloorPreEpoch) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
-    auto frac = MkNote("FRAC", 0, {"a"});
-    frac.created = kBase + std::chrono::microseconds(500000);
+    auto frac     = MkNote("FRAC", 0, {"a"});
+    frac.created  = kBase + std::chrono::microseconds(500000);
     frac.modified = frac.created;
     EXPECT_TRUE(x->Upsert(frac).has_value());
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT created FROM notes WHERE id='FRAC'"),
+    EXPECT_EQ(ScalarSql(DbPath(), "SELECT created FROM notes WHERE id='FRAC'"),
               "2026-01-01T12:00:00Z");
-    auto pre = MkNote("PRE", 0, {"b"});
-    pre.created = Clock::time_point{std::chrono::microseconds(-500000)};
+    auto pre     = MkNote("PRE", 0, {"b"});
+    pre.created  = Clock::time_point{std::chrono::microseconds(-500000)};
     pre.modified = pre.created;
     EXPECT_TRUE(x->Upsert(pre).has_value());
-    EXPECT_EQ(ScalarSql(DbPath(),
-                        "SELECT created FROM notes WHERE id='PRE'"),
+    EXPECT_EQ(ScalarSql(DbPath(), "SELECT created FROM notes WHERE id='PRE'"),
               "1969-12-31T23:59:59Z");
 }
 
@@ -389,11 +397,10 @@ TEST_F(IndexTest, QueryCorruptCellFailsWithTheWrap) {
     {
         sqlite3* h = nullptr;
         ASSERT_EQ(sqlite3_open(DbPath().c_str(), &h), SQLITE_OK);
-        ASSERT_EQ(sqlite3_exec(
-                      h,
-                      "UPDATE notes SET created='not a timestamp' "
-                      "WHERE id='01A'",
-                      nullptr, nullptr, nullptr),
+        ASSERT_EQ(sqlite3_exec(h,
+                               "UPDATE notes SET created='not a timestamp' "
+                               "WHERE id='01A'",
+                               nullptr, nullptr, nullptr),
                   SQLITE_OK);
         sqlite3_close(h);
     }
@@ -426,7 +433,7 @@ int CountRunes(const std::string& s) {
     int n = 0;
     for (std::size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
-        std::size_t adv = 1;
+        std::size_t adv       = 1;
         if (c >= 0xF0) {
             adv = 4;
         } else if (c >= 0xE0) {
@@ -442,7 +449,8 @@ int CountRunes(const std::string& s) {
 
 std::string Ae250() {
     std::string s;
-    for (int i = 0; i < 250; ++i) s += "\xc3\xa4";
+    for (int i = 0; i < 250; ++i)
+        s += "\xc3\xa4";
     return s;
 }
 
@@ -452,10 +460,10 @@ std::string Ae250() {
 TEST_F(IndexTest, QuerySummarizesUpsertedNote) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
-    auto n = MkNote("01A", 0, {Ae250(), "second entry"});
-    n.state = "todo";
+    auto n     = MkNote("01A", 0, {Ae250(), "second entry"});
+    n.state    = "todo";
     n.priority = 3;
-    n.tags = {{"kernel", "agent"}, {"idea", "human"}};
+    n.tags     = {{"kernel", "agent"}, {"idea", "human"}};
     EXPECT_TRUE(x->Upsert(n).has_value());
 
     auto res = x->Query(Filters{.now = kBase});
@@ -489,8 +497,8 @@ TEST_F(IndexTest, QuerySeesReplacementNotStaleRows) {
     auto n = MkNote("01A", 0, {"alpha", "beta"});
     n.tags = {{"old", "human"}};
     EXPECT_TRUE(x->Upsert(n).has_value());
-    n.state = "done";
-    n.tags = {{"new", "agent"}};
+    n.state   = "done";
+    n.tags    = {{"new", "agent"}};
     n.entries = {domain::Entry{1, n.created, "text", "gamma only"}};
     EXPECT_TRUE(x->Upsert(n).has_value());
 
@@ -517,7 +525,7 @@ TEST_F(IndexTest, QuerySeesReplacementNotStaleRows) {
 TEST_F(IndexTest, SnippetOrdersByIdNumericallyNotInsertion) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
-    auto ord = MkNote("ORD", 0, {});
+    auto ord    = MkNote("ORD", 0, {});
     ord.entries = {{10, ord.created, "text", "zzz"},
                    {9, ord.created, "text", "aaa"}};
     EXPECT_TRUE(x->Upsert(ord).has_value());
@@ -543,15 +551,11 @@ TEST_F(IndexTest, QueryQEcapapesMetacharactersLiterally) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
     EXPECT_TRUE(
-        x->Upsert(MkNote("LIT1", 0, {"literal 100% sure inside"}))
-            .has_value());
+        x->Upsert(MkNote("LIT1", 0, {"literal 100% sure inside"})).has_value());
     EXPECT_TRUE(
-        x->Upsert(MkNote("DEC1", 0, {"decoy 100X sure inside"}))
-            .has_value());
-    EXPECT_TRUE(
-        x->Upsert(MkNote("LIT2", 1, {"under a_b here"})).has_value());
-    EXPECT_TRUE(
-        x->Upsert(MkNote("DEC2", 1, {"decoy aXb here"})).has_value());
+        x->Upsert(MkNote("DEC1", 0, {"decoy 100X sure inside"})).has_value());
+    EXPECT_TRUE(x->Upsert(MkNote("LIT2", 1, {"under a_b here"})).has_value());
+    EXPECT_TRUE(x->Upsert(MkNote("DEC2", 1, {"decoy aXb here"})).has_value());
 
     auto r1 = x->Query(Filters{.now = kBase, .q = "100% sure"});
     ASSERT_TRUE(r1.has_value());
@@ -575,46 +579,47 @@ TEST_F(IndexTest, QueryFiltersMatchTheGoMatrix) {
     auto a = MkNote("A", -48 * 3600, {"buy milk", "more milk"});
     a.tags = {{"work", "human"}, {"urgent", "agent"}};
     // B: todo, tags work+home, mid, running
-    auto b = MkNote("B", -10 * 3600, {"fix kernel panic"});
-    b.state = "todo";
-    b.tags = {{"work", "human"}, {"home", "human"}};
-    b.processing.step = std::string(domain::StepTranscribe);
+    auto b              = MkNote("B", -10 * 3600, {"fix kernel panic"});
+    b.state             = "todo";
+    b.tags              = {{"work", "human"}, {"home", "human"}};
+    b.processing.step   = std::string(domain::StepTranscribe);
     b.processing.status = std::string(domain::StatusRunning);
     // C: inbox, fresh, failed, reminder in the past (not done/archived,
     // so remind_due surfaces it)
-    auto c = MkNote("C", -3600, {"annual report final"});
-    c.state = "inbox";
-    c.processing.step = std::string(domain::StepEmbed);
+    auto c              = MkNote("C", -3600, {"annual report final"});
+    c.state             = "inbox";
+    c.processing.step   = std::string(domain::StepEmbed);
     c.processing.status = std::string(domain::StatusFailed);
-    c.remind_at = kBase - std::chrono::seconds(1);
+    c.remind_at         = kBase - std::chrono::seconds(1);
     // D: archived with a past reminder and past defer
-    auto d = MkNote("D", -60, {"deferred thing 100% sure"});
-    d.state = "archived";
-    d.remind_at = kBase - std::chrono::seconds(1);
+    auto d        = MkNote("D", -60, {"deferred thing 100% sure"});
+    d.state       = "archived";
+    d.remind_at   = kBase - std::chrono::seconds(1);
     d.defer_until = kBase - std::chrono::seconds(1);
     // E: inbox with future reminder/defer
-    auto e = MkNote("E", 0, {"later"});
-    e.remind_at = kBase + std::chrono::hours(1);
+    auto e        = MkNote("E", 0, {"later"});
+    e.remind_at   = kBase + std::chrono::hours(1);
     e.defer_until = kBase + std::chrono::hours(1);
     for (const auto* n : {&a, &b, &c, &d, &e}) {
         EXPECT_TRUE(x->Upsert(*n).has_value());
     }
 
     auto ids = [&](Filters f) -> std::string {
-        f.now = kBase;
+        f.now    = kBase;
         auto res = x->Query(f);
         EXPECT_TRUE(res.has_value()) << (res ? "" : res.error().message);
         std::string out;
         if (res) {
             for (std::size_t i = 0; i < res->notes.size(); ++i) {
-                if (i > 0) out += ",";
+                if (i > 0)
+                    out += ",";
                 out += res->notes[i].id;
             }
         }
         return out;
     };
     auto count = [&](Filters f) -> int {
-        f.now = kBase;
+        f.now    = kBase;
         auto res = x->Query(f);
         EXPECT_TRUE(res.has_value());
         return res ? res->total : -1;
@@ -676,7 +681,8 @@ TEST_F(IndexTest, QueryLimitOffsetAndClamp) {
 std::string JoinedIds(const std::vector<std::string>& ids) {
     std::string out;
     for (std::size_t i = 0; i < ids.size(); ++i) {
-        if (i > 0) out += ",";
+        if (i > 0)
+            out += ",";
         out += ids[i];
     }
     return out;
@@ -689,16 +695,16 @@ std::string JoinedIds(const std::vector<std::string>& ids) {
 TEST_F(IndexTest, DiscoverDueReturnsOldestPendingFirst) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
-    auto old_note = MkNote("OLD", -100, {"alpha"});
-    auto mid = MkNote("MID", -50, {"beta"});
-    auto later = MkNote("LATER", 0, {"gamma"});
+    auto old_note                  = MkNote("OLD", -100, {"alpha"});
+    auto mid                       = MkNote("MID", -50, {"beta"});
+    auto later                     = MkNote("LATER", 0, {"gamma"});
     later.processing.next_retry_at = kBase + std::chrono::seconds(3600);
-    auto run = MkNote("RUN", 0, {"delta"});
-    run.processing.status = std::string(domain::StatusRunning);
-    auto fail = MkNote("FAIL", 0, {"epsilon"});
-    fail.processing.status = std::string(domain::StatusFailed);
-    auto rest = MkNote("REST", 0, {"zeta"});
-    rest.processing.step = std::string(domain::StepNone);
+    auto run                       = MkNote("RUN", 0, {"delta"});
+    run.processing.status          = std::string(domain::StatusRunning);
+    auto fail                      = MkNote("FAIL", 0, {"epsilon"});
+    fail.processing.status         = std::string(domain::StatusFailed);
+    auto rest                      = MkNote("REST", 0, {"zeta"});
+    rest.processing.step           = std::string(domain::StepNone);
     for (const auto* n : {&old_note, &mid, &later, &run, &fail, &rest}) {
         ASSERT_TRUE(x->Upsert(*n).has_value());
     }
@@ -752,10 +758,9 @@ TEST_F(IndexTest, EarliestRetryPicksSoonestFutureTimer) {
     auto x = OpenIndex();
     ASSERT_TRUE(x != nullptr);
     auto put = [&](const std::string& id, const std::string& step,
-                   const std::string& status, long retry_off,
-                   bool with_timer) {
-        auto n = MkNote(id, 0, {"t"});
-        n.processing.step = step;
+                   const std::string& status, long retry_off, bool with_timer) {
+        auto n              = MkNote(id, 0, {"t"});
+        n.processing.step   = step;
         n.processing.status = status;
         if (with_timer) {
             n.processing.next_retry_at =
@@ -804,12 +809,12 @@ TEST_F(IndexTest, EarliestRetryCorruptCellWrapsWithCodecInner) {
     {
         sqlite3* h = nullptr;
         ASSERT_EQ(sqlite3_open(DbPath().c_str(), &h), SQLITE_OK);
-        ASSERT_EQ(sqlite3_exec(
-                      h,
-                      "UPDATE notes SET next_retry_at='not a timestamp' "
-                      "WHERE id='01A'",
-                      nullptr, nullptr, nullptr),
-                  SQLITE_OK);
+        ASSERT_EQ(
+            sqlite3_exec(h,
+                         "UPDATE notes SET next_retry_at='not a timestamp' "
+                         "WHERE id='01A'",
+                         nullptr, nullptr, nullptr),
+            SQLITE_OK);
         sqlite3_close(h);
     }
     auto got = x->EarliestRetry(kBase);
@@ -918,26 +923,35 @@ TEST_F(IndexTest, SnippetPassthroughSideAndFlipBoundary) {
     ASSERT_TRUE(x != nullptr);
     std::string raw;  // 150 ASCII + one invalid byte = 151 runes
     raw.reserve(151);
-    for (int i = 0; i < 150; ++i) raw += "a";
+    for (int i = 0; i < 150; ++i)
+        raw += "a";
     raw += "\xff";
     ASSERT_TRUE(x->Upsert(MkNote("PASS", 0, {raw})).has_value());
     std::string exact;  // 199 ASCII + one invalid byte = 200 runes
     exact.reserve(200);
-    for (int i = 0; i < 199; ++i) exact += "b";
+    for (int i = 0; i < 199; ++i)
+        exact += "b";
     exact += "\xff";
     ASSERT_TRUE(x->Upsert(MkNote("EXACT", 1, {exact})).has_value());
     std::string over;  // 200 ASCII + one invalid byte = 201 runes
     over.reserve(201);
-    for (int i = 0; i < 200; ++i) over += "c";
+    for (int i = 0; i < 200; ++i)
+        over += "c";
     over += "\xff";
     ASSERT_TRUE(x->Upsert(MkNote("OVER", 2, {over})).has_value());
     auto res = x->Query(Filters{.now = kBase});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res->total, 3);
     for (const auto& s : res->notes) {
-        if (s.id == "PASS") { EXPECT_EQ(s.snippet, raw); }
-        if (s.id == "EXACT") { EXPECT_EQ(s.snippet, exact); }
-        if (s.id == "OVER") { EXPECT_EQ(s.snippet, std::string(200, 'c')); }
+        if (s.id == "PASS") {
+            EXPECT_EQ(s.snippet, raw);
+        }
+        if (s.id == "EXACT") {
+            EXPECT_EQ(s.snippet, exact);
+        }
+        if (s.id == "OVER") {
+            EXPECT_EQ(s.snippet, std::string(200, 'c'));
+        }
     }
 }
 

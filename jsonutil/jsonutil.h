@@ -26,9 +26,9 @@ inline constexpr long long kMaxNestingDepth = 10000;
 // such a body as malformed regardless.
 inline long long MaxNestingDepth(std::string_view s) {
     long long depth = 0;
-    long long peak = 0;
-    bool in_string = false;
-    bool escaped = false;
+    long long peak  = 0;
+    bool in_string  = false;
+    bool escaped    = false;
     for (const char ch : s) {
         if (escaped) {
             escaped = false;

@@ -7,13 +7,13 @@
 #include "worker/worker.h"
 
 #include <httplib.h>
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <utility>
@@ -45,8 +45,8 @@ constexpr std::size_t kMaxWhisperPayload = std::size_t{1} << 20;
 // check and the snippet trim.
 std::string TrimSpaceAscii(std::string_view s) {
     const auto ws = [](char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\v' ||
-               c == '\f' || c == '\r';
+        return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
+               c == '\r';
     };
     std::size_t b = 0;
     std::size_t e = s.size();
@@ -80,16 +80,16 @@ std::string SanitizeUtf8(std::string_view s) {
             continue;
         }
         std::size_t need = 0;
-        unsigned int cp = 0;
+        unsigned int cp  = 0;
         if ((c & 0xE0) == 0xC0) {
             need = 1;
-            cp = c & 0x1Fu;
+            cp   = c & 0x1Fu;
         } else if ((c & 0xF0) == 0xE0) {
             need = 2;
-            cp = c & 0x0Fu;
+            cp   = c & 0x0Fu;
         } else if ((c & 0xF8) == 0xF0) {
             need = 3;
-            cp = c & 0x07u;
+            cp   = c & 0x07u;
         }
         if (need == 0) {
             ++i;  // stray continuation byte, 0xFE or 0xFF
@@ -99,7 +99,7 @@ std::string SanitizeUtf8(std::string_view s) {
             ++i;  // truncated at the end
             continue;
         }
-        bool ok = true;
+        bool ok          = true;
         unsigned int acc = cp;
         for (std::size_t k = 1; k <= need; ++k) {
             const unsigned char cc = static_cast<unsigned char>(s[i + k]);
@@ -113,9 +113,9 @@ std::string SanitizeUtf8(std::string_view s) {
             ++i;
             continue;
         }
-        if ((acc >= 0xD800 && acc <= 0xDFFF) ||
-            (need == 1 && acc < 0x80) || (need == 2 && acc < 0x800) ||
-            (need == 3 && acc < 0x10000) || acc > 0x10FFFF) {
+        if ((acc >= 0xD800 && acc <= 0xDFFF) || (need == 1 && acc < 0x80) ||
+            (need == 2 && acc < 0x800) || (need == 3 && acc < 0x10000) ||
+            acc > 0x10FFFF) {
             ++i;  // surrogate, over-long, or out of range
             continue;
         }
@@ -147,9 +147,9 @@ std::string SnippetOf(std::string_view b) {
 // invalid and every call fails retryable. IPv6 bracketed literals are
 // not parsed (homelab v1: hostnames and IPv4).
 struct WhisperUrl {
-    bool valid = false;
+    bool valid       = false;
     std::string host = "127.0.0.1";
-    int port = 1;  // an invalid URL's placeholder: connect fails fast
+    int port         = 1;  // an invalid URL's placeholder: connect fails fast
     std::string path = "/";
 };
 
@@ -169,14 +169,14 @@ WhisperUrl ParseWhisperUrl(const std::string& url) {
     const auto slash = rest.find('/');
     const std::string hostport =
         (slash == std::string::npos) ? rest : rest.substr(0, slash);
-    out.path = (slash == std::string::npos) ? std::string("/")
-                                            : rest.substr(slash);
+    out.path =
+        (slash == std::string::npos) ? std::string("/") : rest.substr(slash);
     const auto colon = hostport.rfind(':');
     if (colon == std::string::npos) {
         out.host = hostport;
         out.port = 80;
     } else {
-        out.host = hostport.substr(0, colon);
+        out.host                 = hostport.substr(0, colon);
         const std::string port_s = hostport.substr(colon + 1);
         if (port_s.empty()) {
             return out;
@@ -212,7 +212,7 @@ WhisperUrl ParseWhisperUrl(const std::string& url) {
 // response BODY is never logged — only its size (the snippet rides
 // through the note's last_error, not the log).
 class WhisperClient final {
-  public:
+   public:
     struct Failure {
         std::string text;
         bool permanent = false;
@@ -222,7 +222,7 @@ class WhisperClient final {
                   const std::shared_ptr<log::Logger>& log)
         : url_(url), language_(language), log_(log) {
         const WhisperUrl parsed = ParseWhisperUrl(url);
-        valid_ = parsed.valid;
+        valid_                  = parsed.valid;
         if (parsed.valid) {
             path_ = parsed.path;
             cli_.emplace(parsed.host, parsed.port);
@@ -236,9 +236,8 @@ class WhisperClient final {
             // streaming, the oversize body fails the Post retryable.
             cli_->set_payload_max_length(kMaxWhisperPayload);
         } else {
-            log_->Log(log::Level::Warn,
-                      "whisper: unusable endpoint URL url=" + url +
-                          " (calls fail retryable)");
+            log_->Log(log::Level::Warn, "whisper: unusable endpoint URL url=" +
+                                            url + " (calls fail retryable)");
         }
     }
 
@@ -267,10 +266,10 @@ class WhisperClient final {
         httplib::MultipartFormDataWriter mw;
         httplib::UploadFormDataItems items;
         httplib::UploadFormData file_part;
-        file_part.name = "file";
+        file_part.name     = "file";
         file_part.filename = filename;
-        file_part.content.assign(
-            reinterpret_cast<const char*>(data.data()), data.size());
+        file_part.content.assign(reinterpret_cast<const char*>(data.data()),
+                                 data.size());
         items.push_back(file_part);
         if (!language_.empty() && language_ != "auto") {
             items.push_back(
@@ -283,8 +282,7 @@ class WhisperClient final {
             body = mw.serialize(items);
         } catch (const std::exception& e) {
             return std::unexpected(Failure{
-                std::string("whisper: multipart assembly failed: ") +
-                e.what(),
+                std::string("whisper: multipart assembly failed: ") + e.what(),
                 false});
         }
 
@@ -293,8 +291,8 @@ class WhisperClient final {
             // Connection errors and timeouts land here: retryable.
             const std::string err = httplib::to_string(res.error());
             log_->Log(log::Level::Warn,
-                      "whisper call failed url=" + url_ + " file=" +
-                          filename + " status=0 retryable=true dur_ms=" +
+                      "whisper call failed url=" + url_ + " file=" + filename +
+                          " status=0 retryable=true dur_ms=" +
                           std::to_string(dur_ms()) + " err=" + err);
             return std::unexpected(Failure{"whisper: " + err, false});
         }
@@ -311,40 +309,39 @@ class WhisperClient final {
 
         auto malformed = [&](const std::string& why) {
             log_->Log(log::Level::Warn,
-                      "whisper call failed url=" + url_ + " file=" +
-                          filename + " status=" + std::to_string(status) +
+                      "whisper call failed url=" + url_ + " file=" + filename +
+                          " status=" + std::to_string(status) +
                           " bytes=" + std::to_string(payload.size()) +
-                          " retryable=true dur_ms=" +
-                          std::to_string(dur_ms()) + " malformed=true");
-            return std::unexpected(Failure{
-                "whisper: malformed response (" +
-                    std::to_string(payload.size()) + " bytes): " + why,
-                false});
+                          " retryable=true dur_ms=" + std::to_string(dur_ms()) +
+                          " malformed=true");
+            return std::unexpected(Failure{"whisper: malformed response (" +
+                                               std::to_string(payload.size()) +
+                                               " bytes): " + why,
+                                           false});
         };
 
         if (status >= 500) {
             log_->Log(log::Level::Warn,
-                      "whisper call failed url=" + url_ + " file=" +
-                          filename + " status=" + std::to_string(status) +
+                      "whisper call failed url=" + url_ + " file=" + filename +
+                          " status=" + std::to_string(status) +
                           " bytes=" + std::to_string(payload.size()) +
-                          " retryable=true dur_ms=" +
-                          std::to_string(dur_ms()));
-            return std::unexpected(Failure{
-                "whisper: status " + std::to_string(status) + ": " +
-                    SnippetOf(payload),
-                false});
+                          " retryable=true dur_ms=" + std::to_string(dur_ms()));
+            return std::unexpected(Failure{"whisper: status " +
+                                               std::to_string(status) + ": " +
+                                               SnippetOf(payload),
+                                           false});
         }
         if (status >= 400) {
-            log_->Log(log::Level::Warn,
-                      "whisper call failed url=" + url_ + " file=" +
-                          filename + " status=" + std::to_string(status) +
-                          " bytes=" + std::to_string(payload.size()) +
-                          " retryable=false dur_ms=" +
-                          std::to_string(dur_ms()));
-            return std::unexpected(Failure{
-                "whisper: status " + std::to_string(status) + ": " +
-                    SnippetOf(payload),
-                true});
+            log_->Log(
+                log::Level::Warn,
+                "whisper call failed url=" + url_ + " file=" + filename +
+                    " status=" + std::to_string(status) +
+                    " bytes=" + std::to_string(payload.size()) +
+                    " retryable=false dur_ms=" + std::to_string(dur_ms()));
+            return std::unexpected(Failure{"whisper: status " +
+                                               std::to_string(status) + ": " +
+                                               SnippetOf(payload),
+                                           true});
         }
 
         // Depth-budget guard (jsonutil.h): nlohmann's parser has no
@@ -375,7 +372,7 @@ class WhisperClient final {
         return text;
     }
 
-  private:
+   private:
     std::string url_;
     std::string path_ = "/";
     std::string language_;
@@ -384,22 +381,21 @@ class WhisperClient final {
     bool valid_ = false;
 };
 
-// ---- Worker ------------------------------------------------------------------
+// ---- Worker
+// ------------------------------------------------------------------
 
 Worker::Worker(store::Store& store, index::Index& idx,
-               const config::Config& cfg,
-               std::shared_ptr<log::Logger> logger)
+               const config::Config& cfg, std::shared_ptr<log::Logger> logger)
     : store_(store),
       idx_(idx),
       cfg_(cfg),
       log_(logger ? std::move(logger) : log::Default()),
-      whisper_(
-          std::make_unique<WhisperClient>(cfg.whisper_url,
-                                          cfg.whisper_language, log_)) {
+      whisper_(std::make_unique<WhisperClient>(cfg.whisper_url,
+                                               cfg.whisper_language, log_)) {
     // The transcribe pipeline only: tag/embed stay unregistered and
     // their notes are skipped (the design gap the DoD report names).
-    steps_[std::string(domain::StepTranscribe)] = [this](
-        const domain::Note& n) { return StepTranscribe(n); };
+    steps_[std::string(domain::StepTranscribe)] =
+        [this](const domain::Note& n) { return StepTranscribe(n); };
     // One wake signal per store mutation that arms a pending note: the
     // buffered-(1) channel's counterpart is the flag plus the notify.
     // The callback runs UNDER the store's mutex; it takes the worker
@@ -444,9 +440,9 @@ int Worker::ResetRunning() {
                 }
                 joined += e;
             }
-            log_->Log(log::Level::Warn,
-                      "worker: boot scan skipped unreadable notes err=" +
-                          joined);
+            log_->Log(
+                log::Level::Warn,
+                "worker: boot scan skipped unreadable notes err=" + joined);
         }
     }
     int reset = 0;
@@ -475,8 +471,8 @@ int Worker::ResetRunning() {
                 continue;
             }
             if (!bufs->empty()) {
-                auto d = store_.DeleteBuffers(n.id, *bufs,
-                                              "transcribe " + n.id);
+                auto d =
+                    store_.DeleteBuffers(n.id, *bufs, "transcribe " + n.id);
                 if (!d) {
                     log_->Log(log::Level::Warn,
                               "worker: buffer sweep failed id=" + n.id +
@@ -489,9 +485,8 @@ int Worker::ResetRunning() {
     }
     if (reset > 0 || swept > 0) {
         log_->Log(log::Level::Info,
-                  "worker: boot recovery re_armed=" +
-                      std::to_string(reset) + " stray_buffers_swept=" +
-                      std::to_string(swept));
+                  "worker: boot recovery re_armed=" + std::to_string(reset) +
+                      " stray_buffers_swept=" + std::to_string(swept));
     }
     return reset;
 }
@@ -510,9 +505,8 @@ int Worker::Pass() {
         }
         auto n = store_.Read(id);
         if (!n) {
-            log_->Log(log::Level::Warn,
-                      "worker: skipping unreadable note id=" + id +
-                          " err=" + n.error().message);
+            log_->Log(log::Level::Warn, "worker: skipping unreadable note id=" +
+                                            id + " err=" + n.error().message);
             continue;
         }
         StepFunc step;
@@ -535,20 +529,19 @@ int Worker::Pass() {
             auto retired = store_.RetireFromDiscovery(id);
             if (!retired) {
                 log_->Log(log::Level::Warn,
-                          "worker retire failed id=" + id + " err=" +
-                              retired.error().message);
+                          "worker retire failed id=" + id +
+                              " err=" + retired.error().message);
             } else {
                 log_->Log(log::Level::Debug,
                           "worker retire id=" + id +
-                              " reason=no_pipeline step=" +
-                              n->processing.step);
+                              " reason=no_pipeline step=" + n->processing.step);
             }
             continue;
         }
         if (n->processing.status != domain::StatusPending) {
             log_->Log(log::Level::Debug,
-                      "worker skip id=" + id + " reason=not_pending status=" +
-                          n->processing.status);
+                      "worker skip id=" + id +
+                          " reason=not_pending status=" + n->processing.status);
             continue;
         }
         auto claimed = store_.Claim(id);
@@ -559,8 +552,8 @@ int Worker::Pass() {
             if (kind != store::StoreErrorKind::NotFound &&
                 kind != store::StoreErrorKind::StepMismatch) {
                 log_->Log(log::Level::Error,
-                          "worker: claim failed id=" + id + " err=" +
-                              claimed.error().message);
+                          "worker: claim failed id=" + id +
+                              " err=" + claimed.error().message);
             }
             continue;
         }
@@ -580,14 +573,14 @@ void Worker::RunStep(const domain::Note& n, const StepFunc& step) {
     } catch (const std::exception& e) {
         // Go recovers panics into retryable failures; the C++
         // counterpart catches exceptions (OUR text).
-        log_->Log(log::Level::Error,
-                  "worker: pipeline threw id=" + n.id +
-                      " step=" + n.processing.step + " exc=" + e.what());
+        log_->Log(log::Level::Error, "worker: pipeline threw id=" + n.id +
+                                         " step=" + n.processing.step +
+                                         " exc=" + e.what());
         outcome.error_text = std::string("pipeline exception: ") + e.what();
     } catch (...) {
-        log_->Log(log::Level::Error,
-                  "worker: pipeline threw id=" + n.id +
-                      " step=" + n.processing.step + " exc=unknown");
+        log_->Log(log::Level::Error, "worker: pipeline threw id=" + n.id +
+                                         " step=" + n.processing.step +
+                                         " exc=unknown");
         outcome.error_text = "pipeline exception: unknown";
     }
     if (outcome.ok) {
@@ -654,7 +647,7 @@ StepOutcome Worker::StepTranscribe(const domain::Note& n) {
                 }
                 ++id;
                 domain::Entry e;
-                e.id = id;
+                e.id   = id;
                 e.kind = "transcript";
                 e.text = t;
                 // ts stays the default epoch: the Go zero-time mapping
@@ -669,17 +662,16 @@ StepOutcome Worker::StepTranscribe(const domain::Note& n) {
     auto del = store_.DeleteBuffers(n.id, *buffers, "transcribe " + n.id);
     if (!del) {
         // The transcript is durable; ResetRunning sweeps the rest later.
-        log_->Log(log::Level::Warn,
-                  "worker: buffer cleanup deferred id=" + n.id +
-                      " err=" + del.error().message);
+        log_->Log(log::Level::Warn, "worker: buffer cleanup deferred id=" +
+                                        n.id + " err=" + del.error().message);
     }
     return {true, "", false};
 }
 
 std::chrono::seconds Worker::BackoffSeconds(int retry_count) const {
-    const double base = static_cast<double>(cfg_.backoff_base_seconds);
+    const double base   = static_cast<double>(cfg_.backoff_base_seconds);
     const double factor = static_cast<double>(cfg_.backoff_factor);
-    const double cap_s = static_cast<double>(cfg_.backoff_cap_seconds);
+    const double cap_s  = static_cast<double>(cfg_.backoff_cap_seconds);
     double d = base * std::pow(factor, static_cast<double>(retry_count));
     if (d > cap_s) {
         d = cap_s;
@@ -734,8 +726,9 @@ void Worker::LoopMain() {
         {
             std::unique_lock lock(mu_);
             if (!wake_pending_ && !stop_requested_) {
-                cv_.wait_for(lock, delay,
-                             [this] { return wake_pending_ || stop_requested_; });
+                cv_.wait_for(lock, delay, [this] {
+                    return wake_pending_ || stop_requested_;
+                });
             }
             if (stop_requested_) {
                 log_->Log(log::Level::Debug,
@@ -746,8 +739,7 @@ void Worker::LoopMain() {
                 wake_pending_ = false;
                 log_->Log(log::Level::Debug, "worker wake reason=wake");
             } else {
-                log_->Log(log::Level::Debug,
-                          "worker wake reason=idle_timer");
+                log_->Log(log::Level::Debug, "worker wake reason=idle_timer");
             }
         }
     }

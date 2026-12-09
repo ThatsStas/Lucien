@@ -17,14 +17,14 @@
 namespace lucien::store {
 
 enum class StoreErrorKind {
-    Validation,           // Create gates and validate() violations
-    NotFound,             // ErrNotFound "note not found"
-    Corrupt,              // ErrCorrupt "corrupt note file"
-    Stale,                // ErrStale "base_modified mismatch"
-    PendingTranscription, // ErrPendingTranscription
-    EntryNotFound,        // ErrEntryNotFound
-    StepMismatch,         // ErrStepMismatch
-    UnsupportedAudio,     // ErrUnsupportedAudio "unsupported audio format"
+    Validation,            // Create gates and validate() violations
+    NotFound,              // ErrNotFound "note not found"
+    Corrupt,               // ErrCorrupt "corrupt note file"
+    Stale,                 // ErrStale "base_modified mismatch"
+    PendingTranscription,  // ErrPendingTranscription
+    EntryNotFound,         // ErrEntryNotFound
+    StepMismatch,          // ErrStepMismatch
+    UnsupportedAudio,      // ErrUnsupportedAudio "unsupported audio format"
     // Filesystem failure, errno reason flattened. ALSO worn by the git
     // executor's process failures (git.cc): the taxonomy has no
     // process-failure kind, and Io maps to a server error, which is

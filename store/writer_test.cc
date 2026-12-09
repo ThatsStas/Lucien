@@ -4,6 +4,7 @@
 
 #include "writer.h"
 
+#include <gtest/gtest.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -14,13 +15,11 @@
 #include <string_view>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 namespace lucien::store {
 namespace {
 
 class WriterTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = std::filesystem::temp_directory_path() /
                ("lucien-writer-" + std::to_string(::getpid()) + "-" +
@@ -31,9 +30,9 @@ class WriterTest : public ::testing::Test {
     void TearDown() override {
         std::error_code ec;
         // Undo any restrictive modes so the recursive remove succeeds.
-        std::filesystem::permissions(dir_,
-                                     std::filesystem::perms::owner_all,
-                                     std::filesystem::perm_options::replace, ec);
+        std::filesystem::permissions(dir_, std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace,
+                                     ec);
         std::filesystem::remove_all(dir_, ec);
     }
 
@@ -55,24 +54,25 @@ class WriterTest : public ::testing::Test {
         std::size_t n = 0;
         std::error_code ec;
         for (auto& e : std::filesystem::directory_iterator(dir_, ec)) {
-            if (e.path().filename().string().starts_with(".tmp-")) ++n;
+            if (e.path().filename().string().starts_with(".tmp-"))
+                ++n;
         }
         return n;
     }
 
     std::filesystem::path dir_;
 
-  private:
+   private:
     static inline std::size_t next_tag_ = 0;
 };
 
 TEST_F(WriterTest, HappyPathLandsBytesAtMode0600WithNoTmpLitter) {
     const auto target = dir_ / "note.json";
-    const auto data = Bytes("{\"hello\": \"world\"}\n");
-    const auto r = WriteAtomic(target, data);
+    const auto data   = Bytes("{\"hello\": \"world\"}\n");
+    const auto r      = WriteAtomic(target, data);
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_EQ(ReadFile(target), "{\"hello\": \"world\"}\n");
-    const auto perms = std::filesystem::status(target).permissions();
+    const auto perms     = std::filesystem::status(target).permissions();
     const auto non_owner = std::filesystem::perms::group_read |
                            std::filesystem::perms::group_write |
                            std::filesystem::perms::group_exec |
@@ -91,7 +91,8 @@ TEST_F(WriterTest, HappyPathLandsBytesAtMode0600WithNoTmpLitter) {
 TEST_F(WriterTest, OverwriteReplacesAtomically) {
     const auto target = dir_ / "note.json";
     ASSERT_TRUE(WriteAtomic(target, Bytes("old content")).has_value());
-    ASSERT_TRUE(WriteAtomic(target, Bytes("new content, longer than before")).has_value());
+    ASSERT_TRUE(WriteAtomic(target, Bytes("new content, longer than before"))
+                    .has_value());
     EXPECT_EQ(ReadFile(target), "new content, longer than before");
     EXPECT_EQ(TmpLitter(), 0u);
 }
@@ -124,7 +125,7 @@ TEST_F(WriterTest, LargePayloadIsExact) {
 
 TEST_F(WriterTest, MissingParentYieldsIoErrorAndCreatesNothing) {
     const auto target = dir_ / "no-such-dir" / "note.json";
-    const auto r = WriteAtomic(target, Bytes("x"));
+    const auto r      = WriteAtomic(target, Bytes("x"));
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
     EXPECT_FALSE(std::filesystem::exists(dir_ / "no-such-dir"));
@@ -134,13 +135,12 @@ TEST_F(WriterTest, ReadOnlyDirYieldsIoErrorWithoutTmpLitter) {
     if (::geteuid() == 0) {
         GTEST_SKIP() << "root ignores directory permissions";
     }
-    std::filesystem::permissions(dir_,
-                                 std::filesystem::perms::owner_read |
-                                     std::filesystem::perms::owner_exec,
-                                 std::filesystem::perm_options::replace);
+    std::filesystem::permissions(
+        dir_,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
+        std::filesystem::perm_options::replace);
     const auto r = WriteAtomic(dir_ / "note.json", Bytes("x"));
-    std::filesystem::permissions(dir_,
-                                 std::filesystem::perms::owner_all,
+    std::filesystem::permissions(dir_, std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Io);
@@ -152,7 +152,8 @@ TEST_F(WriterTest, UnrelatedFilesSurvive) {
     ASSERT_TRUE(WriteAtomic(keeper, Bytes("keep me")).has_value());
     const auto stranger = dir_ / ".tmp-stranger";
     ASSERT_TRUE(WriteAtomic(stranger, Bytes("not mine")).has_value());
-    ASSERT_TRUE(WriteAtomic(dir_ / "target.json", Bytes("payload")).has_value());
+    ASSERT_TRUE(
+        WriteAtomic(dir_ / "target.json", Bytes("payload")).has_value());
     EXPECT_EQ(ReadFile(keeper), "keep me");
     EXPECT_EQ(ReadFile(stranger), "not mine");
     EXPECT_EQ(ReadFile(dir_ / "target.json"), "payload");

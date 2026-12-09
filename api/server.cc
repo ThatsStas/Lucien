@@ -11,7 +11,6 @@
 #include "api/server.h"
 
 #include <httplib.h>
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -22,6 +21,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -89,13 +89,12 @@ void EmitAccess(const std::shared_ptr<log::Logger>& logger,
                 const std::string& reason) {
     const auto dur_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(dur).count();
-    logger->Log(log::Level::Debug,
-                "http request method=" + req.method + " path=" +
-                    SanitizeLogField(req.path) +
-                    " status=" + std::to_string(status) +
-                    " dur_ms=" + std::to_string(dur_ms) + " remote=" +
-                    FormatRemote(req) + " reason=" +
-                    SanitizeLogField(reason));
+    logger->Log(log::Level::Debug, "http request method=" + req.method +
+                                       " path=" + SanitizeLogField(req.path) +
+                                       " status=" + std::to_string(status) +
+                                       " dur_ms=" + std::to_string(dur_ms) +
+                                       " remote=" + FormatRemote(req) +
+                                       " reason=" + SanitizeLogField(reason));
 }
 
 // server.go:749-758's jsonOut: Content-Type application/json, the
@@ -143,9 +142,12 @@ std::optional<std::vector<unsigned char>> HexDecode(std::string_view s) {
     std::vector<unsigned char> out;
     out.reserve(s.size() / 2);
     auto hex_val = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
         return -1;
     };
     for (std::size_t i = 0; i < s.size(); i += 2) {
@@ -168,8 +170,8 @@ std::string MatchClient(const std::vector<config::Client>& clients,
     if (token.empty()) {
         return "";
     }
-    const auto sum =
-        sha256::Compute(std::as_bytes(std::span<const char>(token.data(), token.size())));
+    const auto sum = sha256::Compute(
+        std::as_bytes(std::span<const char>(token.data(), token.size())));
     for (const auto& c : clients) {
         auto want = HexDecode(c.token_sha256);
         if (!want || want->size() != sum.size()) {
@@ -186,7 +188,7 @@ std::string MatchClient(const std::vector<config::Client>& clients,
 // client_out names the matched client.
 std::string AuthReason(const std::vector<config::Client>& clients,
                        const httplib::Request& req, std::string* client_out) {
-    const std::string h = req.get_header_value("Authorization");
+    const std::string h      = req.get_header_value("Authorization");
     const std::string prefix = "Bearer ";
     if (h.empty()) {
         return "missing_header";
@@ -208,7 +210,7 @@ std::optional<std::chrono::nanoseconds> ParseDuration(std::string_view s) {
     if (s.empty()) {
         return std::nullopt;
     }
-    std::size_t i = (s[0] == '-') ? 1 : 0;
+    std::size_t i                  = (s[0] == '-') ? 1 : 0;
     const std::size_t digits_start = i;
     while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
         ++i;
@@ -216,7 +218,7 @@ std::optional<std::chrono::nanoseconds> ParseDuration(std::string_view s) {
     if (i == digits_start) {
         return std::nullopt;
     }
-    int64_t mult = 0;
+    int64_t mult                = 0;
     const std::string_view unit = s.substr(i);
     if (unit == "ns") {
         mult = 1;
@@ -235,8 +237,8 @@ std::optional<std::chrono::nanoseconds> ParseDuration(std::string_view s) {
     }
 
     const std::string magnitude(s.substr(digits_start, i - digits_start));
-    errno = 0;
-    char* end = nullptr;
+    errno               = 0;
+    char* end           = nullptr;
     const long long mag = std::strtoll(magnitude.c_str(), &end, 10);
     if (errno == ERANGE || end == nullptr || *end != '\0') {
         return std::nullopt;
@@ -261,8 +263,8 @@ bool ParseInt(std::string_view s, long long* out) {
         return false;
     }
     const std::string str(s);
-    errno = 0;
-    char* end = nullptr;
+    errno             = 0;
+    char* end         = nullptr;
     const long long v = std::strtoll(str.c_str(), &end, 10);
     if (errno == ERANGE || end == str.c_str() || *end != '\0') {
         return false;
@@ -385,7 +387,7 @@ void HandleList(const httplib::Request& req, httplib::Response& res,
             f.tags.push_back(kv.second);
         }
     }
-    f.q = FirstParam(req.params, "q");
+    f.q                       = FirstParam(req.params, "q");
     const std::string min_age = FirstParam(req.params, "min_age");
     if (!min_age.empty()) {
         const auto d = ParseAge(min_age);
@@ -404,8 +406,7 @@ void HandleList(const httplib::Request& req, httplib::Response& res,
         }
         f.max_age = *d;
     }
-    const std::string modified_since =
-        FirstParam(req.params, "modified_since");
+    const std::string modified_since = FirstParam(req.params, "modified_since");
     if (!modified_since.empty()) {
         const auto t = store::ParseTimestamp(modified_since);
         if (!t) {
@@ -505,7 +506,8 @@ void HandleGet(const std::string& id, httplib::Response& res,
     JsonOut(res, 200, SerializeNoteCompact(*note));
 }
 
-// ---- the create routes -------------------------------------------------------
+// ---- the create routes
+// -------------------------------------------------------
 
 // The JSON decode cap (OUR contract): 1 MB. httplib buffers the whole
 // body before the handler runs, so the cap is a post-buffer size check
@@ -535,7 +537,6 @@ std::string TrimSpaceAscii(std::string_view s) {
     }
     return std::string(s.substr(b, e - b));
 }
-
 
 // createJSONReq (OUR contract): the fields the create route accepts.
 // Unknown members are ignored; duplicate keys are last-wins (nlohmann);
@@ -577,7 +578,8 @@ std::expected<std::optional<long long>, std::string> GetOptIntField(
     }
     if (it->is_number_unsigned()) {
         const uint64_t wide = it->get<uint64_t>();
-        if (wide > static_cast<uint64_t>(std::numeric_limits<long long>::max())) {
+        if (wide >
+            static_cast<uint64_t>(std::numeric_limits<long long>::max())) {
             return std::unexpected(std::string(field) + " must be an integer");
         }
         return static_cast<long long>(wide);
@@ -589,7 +591,8 @@ std::expected<std::optional<long long>, std::string> GetOptIntField(
 // nlohmann (ill-formed UTF-8, trailing garbage and malformed structures
 // all fail), the top level must be an object, fields extract by type.
 // Duplicate keys are last-wins; unknown members are ignored.
-std::expected<CreateJsonReq, std::string> DecodeCreateJSON(std::string_view body) {
+std::expected<CreateJsonReq, std::string> DecodeCreateJSON(
+    std::string_view body) {
     CreateJsonReq req;
     // Depth-budget guard before the unlimited-recursion parser
     // (jsonutil.h): a hostile deep body answers the same blunt 400.
@@ -606,23 +609,28 @@ std::expected<CreateJsonReq, std::string> DecodeCreateJSON(std::string_view body
         return std::unexpected(std::string("invalid JSON body"));
     }
     auto text = GetOptStringField(doc, "text");
-    if (!text) return std::unexpected(text.error());
-    req.text = *text;
+    if (!text)
+        return std::unexpected(text.error());
+    req.text   = *text;
     auto state = GetOptStringField(doc, "state");
-    if (!state) return std::unexpected(state.error());
-    req.state = *state;
+    if (!state)
+        return std::unexpected(state.error());
+    req.state   = *state;
     auto remind = GetOptStringField(doc, "remind_at");
-    if (!remind) return std::unexpected(remind.error());
+    if (!remind)
+        return std::unexpected(remind.error());
     req.remind_at = *remind;
-    auto defer = GetOptStringField(doc, "defer_until");
-    if (!defer) return std::unexpected(defer.error());
+    auto defer    = GetOptStringField(doc, "defer_until");
+    if (!defer)
+        return std::unexpected(defer.error());
     req.defer_until = *defer;
-    auto priority = GetOptIntField(doc, "priority");
-    if (!priority) return std::unexpected(priority.error());
+    auto priority   = GetOptIntField(doc, "priority");
+    if (!priority)
+        return std::unexpected(priority.error());
     req.priority = *priority;
     if (const auto it = doc.find("tags"); it != doc.end() && !it->is_null()) {
         req.has_tags = true;
-        req.tags = *it;
+        req.tags     = *it;
     }
     if (const auto it = doc.find("url"); it != doc.end() && !it->is_null()) {
         req.has_url = true;
@@ -737,8 +745,7 @@ std::expected<ParsedTimes, std::string> ParseTimesCreate(
     if (defer_until) {
         auto t = store::ParseTimestamp(*defer_until);
         if (!t) {
-            return std::unexpected(
-                std::string("defer_until must be ISO 8601"));
+            return std::unexpected(std::string("defer_until must be ISO 8601"));
         }
         out.defer_until = *t;
     }
@@ -815,16 +822,15 @@ void CreateJSON(const httplib::Request& req, httplib::Response& res,
     }
     store::CreateRequest c_req;
     c_req.source_kind = "text";
-    c_req.text = *jr.text;
-    c_req.tags = std::move(tags);
+    c_req.text        = *jr.text;
+    c_req.tags        = std::move(tags);
     if (jr.state) {
         c_req.state = *jr.state;
     }
-    c_req.remind_at = times->remind_at;
+    c_req.remind_at   = times->remind_at;
     c_req.defer_until = times->defer_until;
-    if (jr.priority &&
-        (*jr.priority < std::numeric_limits<int>::min() ||
-         *jr.priority > std::numeric_limits<int>::max())) {
+    if (jr.priority && (*jr.priority < std::numeric_limits<int>::min() ||
+                        *jr.priority > std::numeric_limits<int>::max())) {
         JsonErr(res, 400, "priority out of range");
         return;
     }
@@ -875,9 +881,9 @@ void CreateAudio(const httplib::Request& req, httplib::Response& res,
     for (const char c : file.content) {
         audio.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
     }
-    c_req.audio = std::move(audio);
-    c_req.audio_ext = ext;
-    c_req.tags = std::move(*tags);
+    c_req.audio             = std::move(audio);
+    c_req.audio_ext         = ext;
+    c_req.tags              = std::move(*tags);
     const std::string state = req.form.get_field("state");
     if (!state.empty()) {
         c_req.state = state;
@@ -892,8 +898,8 @@ void CreateAudio(const httplib::Request& req, httplib::Response& res,
         }
         priority = p;
     }
-    const auto opt_if_non_empty = [](const std::string& s)
-        -> std::optional<std::string> {
+    const auto opt_if_non_empty =
+        [](const std::string& s) -> std::optional<std::string> {
         if (s.empty()) {
             return std::nullopt;
         }
@@ -906,11 +912,10 @@ void CreateAudio(const httplib::Request& req, httplib::Response& res,
         JsonErr(res, 400, times.error());
         return;
     }
-    c_req.remind_at = times->remind_at;
+    c_req.remind_at   = times->remind_at;
     c_req.defer_until = times->defer_until;
-    if (priority &&
-        (*priority < std::numeric_limits<int>::min() ||
-         *priority > std::numeric_limits<int>::max())) {
+    if (priority && (*priority < std::numeric_limits<int>::min() ||
+                     *priority > std::numeric_limits<int>::max())) {
         JsonErr(res, 400, "priority out of range");
         return;
     }
@@ -1001,8 +1006,7 @@ void AppendJSON(const httplib::Request& req, httplib::Response& res,
 // answers 404 there instead; the asymmetry is the store's, pinned by
 // the tests).
 void AppendAudio(const httplib::Request& req, httplib::Response& res,
-                 const std::string& id, store::Store& store,
-                 int64_t max_upload,
+                 const std::string& id, store::Store& store, int64_t max_upload,
                  const std::shared_ptr<log::Logger>& logger) {
     const auto file_it = req.form.files.find("file");
     if (file_it == req.form.files.end()) {
@@ -1062,7 +1066,7 @@ struct PatchJsonReq {
     std::optional<std::string> remind_at;
     bool set_defer_until = false;
     std::optional<std::string> defer_until;
-    bool has_entry_edit = false;
+    bool has_entry_edit     = false;
     long long entry_edit_id = 0;
     std::string entry_edit_text;
 };
@@ -1084,17 +1088,20 @@ std::expected<PatchJsonReq, std::string> DecodePatchJSON(
         return std::unexpected(std::string("invalid JSON body"));
     }
     auto base = GetOptStringField(doc, "base_modified");
-    if (!base) return std::unexpected(base.error());
+    if (!base)
+        return std::unexpected(base.error());
     req.base_modified = *base;
-    auto state = GetOptStringField(doc, "state");
-    if (!state) return std::unexpected(state.error());
+    auto state        = GetOptStringField(doc, "state");
+    if (!state)
+        return std::unexpected(state.error());
     req.state = *state;
     if (const auto it = doc.find("tags"); it != doc.end() && !it->is_null()) {
         req.has_tags = true;
-        req.tags = *it;
+        req.tags     = *it;
     }
     auto priority = GetOptIntField(doc, "priority");
-    if (!priority) return std::unexpected(priority.error());
+    if (!priority)
+        return std::unexpected(priority.error());
     req.priority = *priority;
     // Nullable timestamps: PRESENT engages the setter; null clears, a
     // string carries the value, anything else is a type fault.
@@ -1136,10 +1143,9 @@ std::expected<PatchJsonReq, std::string> DecodePatchJSON(
             return std::unexpected(std::string("entry_edit.") + eid.error());
         }
         req.entry_edit_id = eid->value_or(0);
-        auto etext = GetOptStringField(*it, "text");
+        auto etext        = GetOptStringField(*it, "text");
         if (!etext) {
-            return std::unexpected(
-                std::string("entry_edit.") + etext.error());
+            return std::unexpected(std::string("entry_edit.") + etext.error());
         }
         req.entry_edit_text = etext->value_or(std::string());
     }
@@ -1211,8 +1217,7 @@ void HandlePatch(const httplib::Request& req, httplib::Response& res,
         }
     }
     if (jr.has_entry_edit) {
-        p.entry_edit =
-            store::EntryEdit{jr.entry_edit_id, jr.entry_edit_text};
+        p.entry_edit = store::EntryEdit{jr.entry_edit_id, jr.entry_edit_text};
     }
     auto edited = store.Edit(id, p, *base);
     if (!edited) {
@@ -1222,9 +1227,8 @@ void HandlePatch(const httplib::Request& req, httplib::Response& res,
             // merges from it. The debug line names the loser: which
             // note, what base the client claimed, what the store holds.
             logger->Log(log::Level::Debug,
-                        "patch conflict id=" + id +
-                            " client_base_modified=" + *jr.base_modified +
-                            " current_modified=" +
+                        "patch conflict id=" + id + " client_base_modified=" +
+                            *jr.base_modified + " current_modified=" +
                             store::FormatTimestamp(err.context->modified));
             JsonOut(res, 409, SerializeNoteCompact(*err.context));
             return;
@@ -1257,9 +1261,8 @@ void HandleReindex(httplib::Response& res, store::Store& store,
     std::vector<domain::Note> notes;
     auto all = store.All();
     if (!all) {
-        logger->Log(log::Level::Warn,
-                    "reindex skipped unreadable files err=" +
-                        all.error().message);
+        logger->Log(log::Level::Warn, "reindex skipped unreadable files err=" +
+                                          all.error().message);
     } else {
         notes = std::move(all->notes);
         if (!all->errors.empty()) {
@@ -1290,18 +1293,18 @@ void HandleReindex(httplib::Response& res, store::Store& store,
 
 struct Server::Impl {
     store::Store* store = nullptr;
-    index::Index* idx = nullptr;
+    index::Index* idx   = nullptr;
     std::vector<config::Client> clients;
-    int64_t max_upload = 0;          // server.go:38's maxUpload
+    int64_t max_upload = 0;  // server.go:38's maxUpload
     std::shared_ptr<log::Logger> log;
 };
 
 Server::Server(store::Store& s, index::Index& idx, const config::Config& cfg,
                std::shared_ptr<log::Logger> logger)
     : impl_(std::make_unique<Impl>()) {
-    impl_->store = &s;
-    impl_->idx = &idx;
-    impl_->clients = cfg.clients;
+    impl_->store      = &s;
+    impl_->idx        = &idx;
+    impl_->clients    = cfg.clients;
     impl_->max_upload = static_cast<int64_t>(cfg.max_upload_mb) << 20;
     // server.go:43-45: nil -> slog.Default().
     impl_->log = logger ? std::move(logger) : log::Default();
@@ -1316,7 +1319,7 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
     // headers parse (the library clears it before the body), the same
     // header-only surface Go guards; the library default is 5s.
     svr->set_read_timeout(10);
-    const auto logger = impl_->log;
+    const auto logger  = impl_->log;
     const auto clients = impl_->clients;
 
     // server.go:125-139's withAccessLog: exactly one DEBUG line per
@@ -1326,8 +1329,9 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
     // true socket peer (FormatRemote). Auth bounces never reach this
     // wrapper — the pre-request gate below emits their line.
     auto WithAccessLog =
-        [logger](std::function<void(const httplib::Request&,
-                                    httplib::Response&)> inner) {
+        [logger](
+            std::function<void(const httplib::Request&, httplib::Response&)>
+                inner) {
             return [logger, inner](const httplib::Request& req,
                                    httplib::Response& res) {
                 ReasonSlot slot;
@@ -1371,99 +1375,94 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
             return httplib::Server::HandlerResponse::Handled;
         }
         logger->Log(log::Level::Debug,
-                    "auth accepted client=" + client + " method=" +
-                        req.method + " path=" + SanitizeLogField(req.path) +
-                        " remote=" +
-                        FormatRemote(req));
+                    "auth accepted client=" + client + " method=" + req.method +
+                        " path=" + SanitizeLogField(req.path) +
+                        " remote=" + FormatRemote(req));
         return httplib::Server::HandlerResponse::Unhandled;
     };
     svr->set_pre_request_handler(auth_gate);
 
     // Tier 1 (server.go:59): health, the only route outside auth.
     svr->Get("/v1/health",
-             WithAccessLog([](const httplib::Request&,
-                              httplib::Response& res) {
+             WithAccessLog([](const httplib::Request&, httplib::Response& res) {
                  JsonOut(res, 200, R"({"status":"ok"})");
              }));
 
     // server.go:78-79's default arm: unknown /v1/ routes answer the
     // JSON 404. The dispatch below carries every arm of the Go switch.
-    const auto dispatch_default =
-        [](const httplib::Request&, httplib::Response& res) {
-            JsonErr(res, 404, "not found");
-        };
+    const auto dispatch_default = [](const httplib::Request&,
+                                     httplib::Response& res) {
+        JsonErr(res, 404, "not found");
+    };
 
     // server.go:60-82's dispatch: the method+path arms, all nine of
     // them. Dispatch stays UNIFORM — one handler per method tier — so
     // matched_route stays the tier pattern for the auth gate, which
     // keys on it literally.
     store::Store* const store_p = impl_->store;
-    index::Index* const idx_p = impl_->idx;
-    const int64_t max_upload = impl_->max_upload;
-    const auto Dispatch =
-        [logger, store_p, idx_p, max_upload](const httplib::Request& req,
-                                             httplib::Response& res) {
-            // server.go:62-63: the FIRST switch case — POST /v1/notes.
-            if (req.method == "POST" && req.path == "/v1/notes") {
-                HandleCreate(req, res, *store_p, max_upload, logger);
+    index::Index* const idx_p   = impl_->idx;
+    const int64_t max_upload    = impl_->max_upload;
+    const auto Dispatch         = [logger, store_p, idx_p, max_upload](
+                                      const httplib::Request& req,
+                                      httplib::Response& res) {
+        // server.go:62-63: the FIRST switch case — POST /v1/notes.
+        if (req.method == "POST" && req.path == "/v1/notes") {
+            HandleCreate(req, res, *store_p, max_upload, logger);
+            return;
+        }
+        // The append arm: POST under /v1/notes/ carrying the
+        // /append suffix. The id is the middle; Go's TrimSuffix
+        // leaves "append" itself intact when the suffix overlaps
+        // the prefix (POST /v1/notes/append -> id "append" -> the
+        // store's ULID gate answers 404), and an empty middle stays
+        // empty. Mirrored exactly, corner for corner.
+        if (req.method == "POST" && req.path.rfind("/v1/notes/", 0) == 0 &&
+            req.path.size() >= 7 &&
+            req.path.compare(req.path.size() - 7, 7, "/append") == 0) {
+            std::string rest = req.path.substr(10);
+            if (rest.size() >= 7 &&
+                rest.compare(rest.size() - 7, 7, "/append") == 0) {
+                rest.resize(rest.size() - 7);
+            }
+            HandleAppend(req, res, rest, *store_p, max_upload, logger);
+            return;
+        }
+        // The admin reindex route.
+        if (req.method == "POST" && req.path == "/v1/admin/reindex") {
+            HandleReindex(res, *store_p, *idx_p, logger);
+            return;
+        }
+        if (req.method == "GET") {
+            if (req.path == "/v1/notes") {
+                HandleList(req, res, *idx_p, *store_p, logger);
                 return;
             }
-            // The append arm: POST under /v1/notes/ carrying the
-            // /append suffix. The id is the middle; Go's TrimSuffix
-            // leaves "append" itself intact when the suffix overlaps
-            // the prefix (POST /v1/notes/append -> id "append" -> the
-            // store's ULID gate answers 404), and an empty middle stays
-            // empty. Mirrored exactly, corner for corner.
-            if (req.method == "POST" &&
-                req.path.rfind("/v1/notes/", 0) == 0 &&
-                req.path.size() >= 7 &&
-                req.path.compare(req.path.size() - 7, 7, "/append") == 0) {
-                std::string rest = req.path.substr(10);
-                if (rest.size() >= 7 &&
-                    rest.compare(rest.size() - 7, 7, "/append") == 0) {
-                    rest.resize(rest.size() - 7);
-                }
-                HandleAppend(req, res, rest, *store_p, max_upload, logger);
+            if (req.path == "/v1/tags") {
+                HandleTags(res, *idx_p, logger);
                 return;
             }
-            // The admin reindex route.
-            if (req.method == "POST" && req.path == "/v1/admin/reindex") {
-                HandleReindex(res, *store_p, *idx_p, logger);
+            // server.go:70-71: HasPrefix "/v1/notes/" -> the id is
+            // the suffix (empty suffix included: the store answers
+            // NotFound, and traversal ids die on the store's
+            // ULID validation exactly as Go's tree dies on them).
+            if (req.path.rfind("/v1/notes/", 0) == 0) {
+                HandleGet(req.path.substr(10), res, *store_p, logger);
                 return;
             }
-            if (req.method == "GET") {
-                if (req.path == "/v1/notes") {
-                    HandleList(req, res, *idx_p, *store_p, logger);
-                    return;
-                }
-                if (req.path == "/v1/tags") {
-                    HandleTags(res, *idx_p, logger);
-                    return;
-                }
-                // server.go:70-71: HasPrefix "/v1/notes/" -> the id is
-                // the suffix (empty suffix included: the store answers
-                // NotFound, and traversal ids die on the store's
-                // ULID validation exactly as Go's tree dies on them).
-                if (req.path.rfind("/v1/notes/", 0) == 0) {
-                    HandleGet(req.path.substr(10), res, *store_p, logger);
-                    return;
-                }
-            }
-            // The patch and delete arms: any suffix under /v1/notes/
-            // (empty and slashed ids included — the store's ULID gate
-            // answers them 404, exactly as the GET arm's does).
-            if (req.method == "PATCH" &&
-                req.path.rfind("/v1/notes/", 0) == 0) {
-                HandlePatch(req, res, req.path.substr(10), *store_p, logger);
-                return;
-            }
-            if (req.method == "DELETE" &&
-                req.path.rfind("/v1/notes/", 0) == 0) {
-                HandleDelete(req, res, req.path.substr(10), *store_p, logger);
-                return;
-            }
-            JsonErr(res, 404, "not found");
-        };
+        }
+        // The patch and delete arms: any suffix under /v1/notes/
+        // (empty and slashed ids included — the store's ULID gate
+        // answers them 404, exactly as the GET arm's does).
+        if (req.method == "PATCH" && req.path.rfind("/v1/notes/", 0) == 0) {
+            HandlePatch(req, res, req.path.substr(10), *store_p, logger);
+            return;
+        }
+        if (req.method == "DELETE" && req.path.rfind("/v1/notes/", 0) == 0) {
+            HandleDelete(req, res, req.path.substr(10), *store_p, logger);
+            return;
+        }
+        JsonErr(res, 404, "not found");
+    };
 
     // Tier 2 (server.go:60-82): the /v1/ subtree under auth. httplib
     // has no middleware, so the subtree registers per method; auth

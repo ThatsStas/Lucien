@@ -12,11 +12,13 @@ bool Contains(const std::array<T, N>& set, std::string_view s) {
 }
 
 // The note.go validity sets (DESIGN.md 3.2).
-constexpr std::array STATES{"inbox", "todo", "in_progress", "done", "someday", "archived"};
+constexpr std::array STATES{"inbox", "todo",    "in_progress",
+                            "done",  "someday", "archived"};
 constexpr std::array SOURCE_KINDS{"text", "audio", "link", "youtube", "ribbon"};
 constexpr std::array ENTRY_KINDS{"text", "transcript", "excerpt"};
 constexpr std::array TAG_BY{"agent", "human"};
-constexpr std::array STEPS{StepTranscribe, StepExtract, StepTag, StepEmbed, StepNone};
+constexpr std::array STEPS{StepTranscribe, StepExtract, StepTag, StepEmbed,
+                           StepNone};
 constexpr std::array STATUSES{StatusPending, StatusRunning, StatusFailed};
 
 // Chain table (DESIGN.md 4). Steps whose pipelines are not registered in a
@@ -109,16 +111,19 @@ bool IsValidStatus(std::string_view s) { return Contains(STATUSES, s); }
 
 std::string FirstStep(std::string_view sourceKind) {
     for (const Chain& c : CHAINS) {
-        if (c.kind == sourceKind) return std::string(c.steps[0]);
+        if (c.kind == sourceKind)
+            return std::string(c.steps[0]);
     }
     return std::string(StepNone);
 }
 
 std::string NextStep(std::string_view sourceKind, std::string_view current) {
     for (const Chain& c : CHAINS) {
-        if (c.kind != sourceKind) continue;
+        if (c.kind != sourceKind)
+            continue;
         for (std::size_t i = 0; i < c.len; ++i) {
-            if (c.steps[i] == current && i + 1 < c.len) return std::string(c.steps[i + 1]);
+            if (c.steps[i] == current && i + 1 < c.len)
+                return std::string(c.steps[i + 1]);
         }
     }
     return std::string(StepNone);
@@ -127,38 +132,46 @@ std::string NextStep(std::string_view sourceKind, std::string_view current) {
 std::expected<void, std::string> Validate(const Note& n) {
     // Check order mirrors note.go validate(): id, state, source kind,
     // priority, tags, entries, step, status.
-    if (n.id.empty()) return std::unexpected(std::string("note id empty"));
+    if (n.id.empty())
+        return std::unexpected(std::string("note id empty"));
     if (!IsValidState(n.state)) {
-        return std::unexpected(std::string("invalid state ") + QuoteGo(n.state));
+        return std::unexpected(std::string("invalid state ") +
+                               QuoteGo(n.state));
     }
     if (!IsValidSourceKind(n.source.kind)) {
-        return std::unexpected(std::string("invalid source kind ") + QuoteGo(n.source.kind));
+        return std::unexpected(std::string("invalid source kind ") +
+                               QuoteGo(n.source.kind));
     }
     if (n.priority < -20 || n.priority > 19) {
-        return std::unexpected(std::string("priority ") + std::to_string(n.priority) +
-                               " outside -20..19");
+        return std::unexpected(std::string("priority ") +
+                               std::to_string(n.priority) + " outside -20..19");
     }
     for (const Tag& t : n.tags) {
-        if (t.name.empty()) return std::unexpected(std::string("tag with empty name"));
+        if (t.name.empty())
+            return std::unexpected(std::string("tag with empty name"));
         if (!IsValidTagBy(t.by)) {
-            return std::unexpected(std::string("tag ") + QuoteGo(t.name) + " has invalid by " +
-                                   QuoteGo(t.by));
+            return std::unexpected(std::string("tag ") + QuoteGo(t.name) +
+                                   " has invalid by " + QuoteGo(t.by));
         }
     }
     for (const Entry& e : n.entries) {
         if (e.id < 1) {
-            return std::unexpected(std::string("entry id ") + std::to_string(e.id) + " below 1");
+            return std::unexpected(std::string("entry id ") +
+                                   std::to_string(e.id) + " below 1");
         }
         if (!IsValidEntryKind(e.kind)) {
-            return std::unexpected(std::string("entry ") + std::to_string(e.id) +
-                                   " has invalid kind " + QuoteGo(e.kind));
+            return std::unexpected(std::string("entry ") +
+                                   std::to_string(e.id) + " has invalid kind " +
+                                   QuoteGo(e.kind));
         }
     }
     if (!IsValidStep(n.processing.step)) {
-        return std::unexpected(std::string("invalid processing step ") + QuoteGo(n.processing.step));
+        return std::unexpected(std::string("invalid processing step ") +
+                               QuoteGo(n.processing.step));
     }
     if (!IsValidStatus(n.processing.status)) {
-        return std::unexpected(std::string("invalid processing status ") + QuoteGo(n.processing.status));
+        return std::unexpected(std::string("invalid processing status ") +
+                               QuoteGo(n.processing.status));
     }
     return {};
 }

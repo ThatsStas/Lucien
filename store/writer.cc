@@ -3,10 +3,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
-#include <array>
 #include <system_error>
 
 #include "ulid/ulid.h"
@@ -28,18 +28,20 @@ StoreError IoError(const std::error_code& ec) {
 // Unbiased rejection sampler over ulid::RandomSource: bytes >= 248 are
 // redrawn (248 == 62 * 4), so each of the 62 characters is equiprobable.
 class AlnumDrawer {
-  public:
+   public:
     explicit AlnumDrawer(ulid::EntropySource& source) : source_(source) {}
 
     char Next() {
         for (;;) {
-            if (pos_ == buf_.size()) Refill();
+            if (pos_ == buf_.size())
+                Refill();
             const unsigned char b = buf_[pos_++];
-            if (b < 248) return kChars[b % 62];
+            if (b < 248)
+                return kChars[b % 62];
         }
     }
 
-  private:
+   private:
     void Refill() {
         source_.Fill(buf_);
         pos_ = 0;
@@ -64,7 +66,7 @@ struct TmpGuard {
             ::unlink(path.c_str());
         }
     }
-    TmpGuard(const TmpGuard&) = delete;
+    TmpGuard(const TmpGuard&)            = delete;
     TmpGuard& operator=(const TmpGuard&) = delete;
 };
 
@@ -72,7 +74,7 @@ struct TmpGuard {
 
 std::expected<void, StoreError> WriteAtomic(const std::filesystem::path& path,
                                             std::span<const std::byte> data) {
-    namespace fs = std::filesystem;
+    namespace fs       = std::filesystem;
     const fs::path dir = path.parent_path();
 
     // Temp file in the destination directory: ".tmp-" prefix, O_CREAT |
@@ -84,12 +86,13 @@ std::expected<void, StoreError> WriteAtomic(const std::filesystem::path& path,
     for (int attempt = 0; attempt < 32 && fd < 0; ++attempt) {
         std::string suffix;
         suffix.reserve(12);
-        for (int i = 0; i < 12; ++i) suffix += drawer.Next();
+        for (int i = 0; i < 12; ++i)
+            suffix += drawer.Next();
         const fs::path candidate = dir / (".tmp-" + suffix);
-        fd = ::open(candidate.c_str(),
-                    O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        fd = ::open(candidate.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC,
+                    0600);
         if (fd >= 0) {
-            guard.path = candidate;
+            guard.path  = candidate;
             guard.armed = true;
         } else if (errno != EEXIST) {
             return std::unexpected(IoError(errno));
@@ -102,9 +105,11 @@ std::expected<void, StoreError> WriteAtomic(const std::filesystem::path& path,
     // Write-all loop (partial writes are legal on POSIX).
     std::size_t written = 0;
     while (written < data.size()) {
-        const auto n = ::write(fd, data.data() + written, data.size() - written);
+        const auto n =
+            ::write(fd, data.data() + written, data.size() - written);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR)
+                continue;
             const int err = errno;
             ::close(fd);
             fd = -1;
@@ -122,7 +127,7 @@ std::expected<void, StoreError> WriteAtomic(const std::filesystem::path& path,
     // Go checks the close error too (store.go:715); mirror it.
     if (::close(fd) != 0) {
         const int err = errno;
-        fd = -1;
+        fd            = -1;
         return std::unexpected(IoError(err));
     }
     fd = -1;

@@ -8,8 +8,7 @@
 // The base clock is 2026-01-01T12:00:00Z (index_test.go:22), the same
 // instant the index suite pins.
 
-#include "index/index.h"
-
+#include <gtest/gtest.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -21,22 +20,21 @@
 #include <string>
 
 #include "domain/note.h"
+#include "index/index.h"
 #include "store/store.h"
-
-#include <gtest/gtest.h>
 
 namespace lucien::index {
 namespace {
 
 namespace fs = std::filesystem;
-using Clock = std::chrono::system_clock;
+using Clock  = std::chrono::system_clock;
 
 // 2026-01-01T12:00:00Z, verified against GNU date (index_test.go:22).
 constexpr std::int64_t kBaseEpochSec = 1767268800;
 const Clock::time_point kBase{std::chrono::seconds(kBaseEpochSec)};
 
 class StoreIntegrationTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-index-it-" + std::to_string(::getpid()) + "-" +
@@ -67,9 +65,9 @@ TEST_F(StoreIntegrationTest, MutationPathTracksTheRealIndex) {
 
     store::CreateRequest req;
     req.source_kind = "text";
-    req.text = "hello world";
-    req.tags = {{"greet", "human"}};
-    auto created = s.Create(req);
+    req.text        = "hello world";
+    req.tags        = {{"greet", "human"}};
+    auto created    = s.Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
 
@@ -90,10 +88,8 @@ TEST_F(StoreIntegrationTest, MutationPathTracksTheRealIndex) {
     clock += std::chrono::minutes(1);
     store::Patch patch;
     patch.state = "todo";
-    auto edited =
-        s.Edit(created->id, patch, clock - std::chrono::minutes(1));
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    auto edited = s.Edit(created->id, patch, clock - std::chrono::minutes(1));
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     res = (*x)->Query(Filters{.now = kBase, .states = {"todo"}});
     ASSERT_TRUE(res.has_value());
     ASSERT_EQ(res->total, 1);
@@ -121,14 +117,14 @@ TEST_F(StoreIntegrationTest, AllFeedsReindexAndReportsCorruptFiles) {
 
     store::CreateRequest one;
     one.source_kind = "text";
-    one.text = "one";
-    auto n1 = s.Create(one);
+    one.text        = "one";
+    auto n1         = s.Create(one);
     ASSERT_TRUE(n1.has_value());
     clock += std::chrono::minutes(1);
     store::CreateRequest two;
     two.source_kind = "text";
-    two.text = "two";
-    auto n2 = s.Create(two);
+    two.text        = "two";
+    auto n2         = s.Create(two);
     ASSERT_TRUE(n2.has_value());
 
     // A trashed note must not come back through All.

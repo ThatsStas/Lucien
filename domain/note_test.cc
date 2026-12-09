@@ -4,9 +4,9 @@
 
 #include "note.h"
 
-#include <functional>
-
 #include <gtest/gtest.h>
+
+#include <functional>
 
 namespace lucien::domain {
 namespace {
@@ -16,16 +16,16 @@ const auto kEpoch = std::chrono::system_clock::from_time_t(1700000000);
 
 Note CanonicalNote() {
     Note n;
-    n.id = "01M95XYGQ3Y26BGDKJF5SN9Z4R";
-    n.created = kEpoch;
-    n.modified = kEpoch;
-    n.state = "inbox";
-    n.state_changed_at = kEpoch;
-    n.tags = {};
-    n.priority = 0;
-    n.source.kind = "text";
-    n.entries = {Entry{1, kEpoch, "text", "some text"}};
-    n.processing.step = "tag";
+    n.id                = "01M95XYGQ3Y26BGDKJF5SN9Z4R";
+    n.created           = kEpoch;
+    n.modified          = kEpoch;
+    n.state             = "inbox";
+    n.state_changed_at  = kEpoch;
+    n.tags              = {};
+    n.priority          = 0;
+    n.source.kind       = "text";
+    n.entries           = {Entry{1, kEpoch, "text", "some text"}};
+    n.processing.step   = "tag";
     n.processing.status = "pending";
     return n;
 }
@@ -42,7 +42,8 @@ TEST(DomainConstants, MatchDesignValues) {
 }
 
 TEST(ValidityPredicates, MembershipMatchesNoteGo) {
-    for (const char* s : {"inbox", "todo", "in_progress", "done", "someday", "archived"}) {
+    for (const char* s :
+         {"inbox", "todo", "in_progress", "done", "someday", "archived"}) {
         EXPECT_TRUE(IsValidState(s)) << s;
     }
     EXPECT_FALSE(IsValidState("bogus"));
@@ -113,31 +114,82 @@ TEST(Validate, RejectsEachRuleWithTheGoMessage) {
     };
     const std::vector<Case> cases = {
         {"empty id", [](Note& n) { n.id = ""; }, "note id empty"},
-        {"bad state", [](Note& n) { n.state = "bogus"; }, "invalid state \"bogus\""},
-        {"bad source kind", [](Note& n) { n.source.kind = "bogus"; }, "invalid source kind \"bogus\""},
-        {"priority high", [](Note& n) { n.priority = 20; }, "priority 20 outside -20..19"},
-        {"priority low", [](Note& n) { n.priority = -21; }, "priority -21 outside -20..19"},
-        {"tag empty name", [](Note& n) { n.tags = {Tag{"", "human"}}; }, "tag with empty name"},
-        {"tag bad by", [](Note& n) { n.tags = {Tag{"x", "robot"}}; }, "tag \"x\" has invalid by \"robot\""},
-        {"entry id zero", [](Note& n) { n.entries = {Entry{0, kEpoch, "text", "t"}}; }, "entry id 0 below 1"},
-        {"entry bad kind", [](Note& n) { n.entries = {Entry{1, kEpoch, "bogus", "t"}}; }, "entry 1 has invalid kind \"bogus\""},
-        {"bad step", [](Note& n) { n.processing.step = "bogus"; }, "invalid processing step \"bogus\""},
-        {"bad status", [](Note& n) { n.processing.status = "bogus"; }, "invalid processing status \"bogus\""},
-        {"state quote escape", [](Note& n) { n.state = "bo\"gu`s"; }, "invalid state \"bo\\\"gu`s\""},
+        {"bad state", [](Note& n) { n.state = "bogus"; },
+         "invalid state \"bogus\""},
+        {"bad source kind", [](Note& n) { n.source.kind = "bogus"; },
+         "invalid source kind \"bogus\""},
+        {"priority high", [](Note& n) { n.priority = 20; },
+         "priority 20 outside -20..19"},
+        {"priority low", [](Note& n) { n.priority = -21; },
+         "priority -21 outside -20..19"},
+        {"tag empty name", [](Note& n) { n.tags = {Tag{"", "human"}}; },
+         "tag with empty name"},
+        {"tag bad by", [](Note& n) { n.tags = {Tag{"x", "robot"}}; },
+         "tag \"x\" has invalid by \"robot\""},
+        {"entry id zero",
+         [](Note& n) { n.entries = {Entry{0, kEpoch, "text", "t"}}; },
+         "entry id 0 below 1"},
+        {"entry bad kind",
+         [](Note& n) { n.entries = {Entry{1, kEpoch, "bogus", "t"}}; },
+         "entry 1 has invalid kind \"bogus\""},
+        {"bad step", [](Note& n) { n.processing.step = "bogus"; },
+         "invalid processing step \"bogus\""},
+        {"bad status", [](Note& n) { n.processing.status = "bogus"; },
+         "invalid processing status \"bogus\""},
+        {"state quote escape", [](Note& n) { n.state = "bo\"gu`s"; },
+         "invalid state \"bo\\\"gu`s\""},
         // Split literals: "a\x07b" would parse \x07b as one hex escape (0x7B).
-        {"state bel letter escape", [](Note& n) { n.state = "a\x07" "b"; }, "invalid state \"a\\ab\""},
-        {"state ff letter escape", [](Note& n) { n.state = "a\x0c" "b"; }, "invalid state \"a\\fb\""},
-        {"state vt letter escape", [](Note& n) { n.state = "a\x0b" "b"; }, "invalid state \"a\\vb\""},
-        {"state bs letter escape", [](Note& n) { n.state = "a\x08" "b"; }, "invalid state \"a\\bb\""},
-        {"state del escape", [](Note& n) { n.state = "a\x7f" "b"; }, "invalid state \"a\\x7fb\""},
-        {"state nul escape", [](Note& n) { n.state = std::string("a\0b", 3); }, "invalid state \"a\\x00b\""},
-        {"state tab escape", [](Note& n) { n.state = "tab\there"; }, "invalid state \"tab\\there\""},
+        {"state bel letter escape",
+         [](Note& n) {
+             n.state =
+                 "a\x07"
+                 "b";
+         },
+         "invalid state \"a\\ab\""},
+        {"state ff letter escape",
+         [](Note& n) {
+             n.state =
+                 "a\x0c"
+                 "b";
+         },
+         "invalid state \"a\\fb\""},
+        {"state vt letter escape",
+         [](Note& n) {
+             n.state =
+                 "a\x0b"
+                 "b";
+         },
+         "invalid state \"a\\vb\""},
+        {"state bs letter escape",
+         [](Note& n) {
+             n.state =
+                 "a\x08"
+                 "b";
+         },
+         "invalid state \"a\\bb\""},
+        {"state del escape",
+         [](Note& n) {
+             n.state =
+                 "a\x7f"
+                 "b";
+         },
+         "invalid state \"a\\x7fb\""},
+        {"state nul escape", [](Note& n) { n.state = std::string("a\0b", 3); },
+         "invalid state \"a\\x00b\""},
+        {"state tab escape", [](Note& n) { n.state = "tab\there"; },
+         "invalid state \"tab\\there\""},
         {"empty state", [](Note& n) { n.state = ""; }, "invalid state \"\""},
-        {"empty source kind", [](Note& n) { n.source.kind = ""; }, "invalid source kind \"\""},
-        {"empty step", [](Note& n) { n.processing.step = ""; }, "invalid processing step \"\""},
-        {"empty status", [](Note& n) { n.processing.status = ""; }, "invalid processing status \"\""},
-        {"tag empty by", [](Note& n) { n.tags = {Tag{"x", ""}}; }, "tag \"x\" has invalid by \"\""},
-        {"entry empty kind", [](Note& n) { n.entries = {Entry{1, kEpoch, "", "t"}}; }, "entry 1 has invalid kind \"\""},
+        {"empty source kind", [](Note& n) { n.source.kind = ""; },
+         "invalid source kind \"\""},
+        {"empty step", [](Note& n) { n.processing.step = ""; },
+         "invalid processing step \"\""},
+        {"empty status", [](Note& n) { n.processing.status = ""; },
+         "invalid processing status \"\""},
+        {"tag empty by", [](Note& n) { n.tags = {Tag{"x", ""}}; },
+         "tag \"x\" has invalid by \"\""},
+        {"entry empty kind",
+         [](Note& n) { n.entries = {Entry{1, kEpoch, "", "t"}}; },
+         "entry 1 has invalid kind \"\""},
     };
     for (const auto& c : cases) {
         Note n = CanonicalNote();
@@ -149,19 +201,19 @@ TEST(Validate, RejectsEachRuleWithTheGoMessage) {
 }
 
 TEST(Validate, PriorityBoundaryIsInclusive) {
-    Note lo = CanonicalNote();
+    Note lo     = CanonicalNote();
     lo.priority = -20;
     EXPECT_TRUE(Validate(lo).has_value());
-    Note hi = CanonicalNote();
+    Note hi     = CanonicalNote();
     hi.priority = 19;
     EXPECT_TRUE(Validate(hi).has_value());
 }
 
 TEST(Validate, FirstViolationWinsInGoCheckOrder) {
     // note.go checks id, then state, then source kind, then priority.
-    Note n = CanonicalNote();
-    n.id = "";
-    n.state = "bogus";
+    Note n     = CanonicalNote();
+    n.id       = "";
+    n.state    = "bogus";
     n.priority = 99;
     EXPECT_EQ(Validate(n).error(), "note id empty");
 }
@@ -173,12 +225,42 @@ TEST(Validate, AdjacentRulePairsResolveInGoCheckOrder) {
         std::string expected;
     };
     const std::vector<Pair> pairs = {
-        {"state over source kind", [](Note& n) { n.state = "bogus"; n.source.kind = "bogus"; }, "invalid state \"bogus\""},
-        {"source kind over priority", [](Note& n) { n.source.kind = "bogus"; n.priority = 99; }, "invalid source kind \"bogus\""},
-        {"priority over tags", [](Note& n) { n.priority = 99; n.tags = {Tag{"", "human"}}; }, "priority 99 outside -20..19"},
-        {"tags over entries", [](Note& n) { n.tags = {Tag{"", "human"}}; n.entries = {Entry{0, kEpoch, "text", "t"}}; }, "tag with empty name"},
-        {"entries over step", [](Note& n) { n.entries = {Entry{0, kEpoch, "text", "t"}}; n.processing.step = "bogus"; }, "entry id 0 below 1"},
-        {"step over status", [](Note& n) { n.processing.step = "bogus"; n.processing.status = "bogus"; }, "invalid processing step \"bogus\""},
+        {"state over source kind",
+         [](Note& n) {
+             n.state       = "bogus";
+             n.source.kind = "bogus";
+         },
+         "invalid state \"bogus\""},
+        {"source kind over priority",
+         [](Note& n) {
+             n.source.kind = "bogus";
+             n.priority    = 99;
+         },
+         "invalid source kind \"bogus\""},
+        {"priority over tags",
+         [](Note& n) {
+             n.priority = 99;
+             n.tags     = {Tag{"", "human"}};
+         },
+         "priority 99 outside -20..19"},
+        {"tags over entries",
+         [](Note& n) {
+             n.tags    = {Tag{"", "human"}};
+             n.entries = {Entry{0, kEpoch, "text", "t"}};
+         },
+         "tag with empty name"},
+        {"entries over step",
+         [](Note& n) {
+             n.entries         = {Entry{0, kEpoch, "text", "t"}};
+             n.processing.step = "bogus";
+         },
+         "entry id 0 below 1"},
+        {"step over status",
+         [](Note& n) {
+             n.processing.step   = "bogus";
+             n.processing.status = "bogus";
+         },
+         "invalid processing step \"bogus\""},
     };
     for (const auto& p : pairs) {
         Note n = CanonicalNote();

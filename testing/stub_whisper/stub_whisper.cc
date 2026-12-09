@@ -4,11 +4,11 @@
 #include "testing/stub_whisper/stub_whisper.h"
 
 #include <httplib.h>
-#include <nlohmann/json.hpp>
 
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <sstream>
 
 #include "third_party/sha256/sha256.h"
@@ -26,9 +26,7 @@ std::string FormatTs(std::chrono::system_clock::time_point tp) {
     return buf;
 }
 
-std::string JsonLine(const nlohmann::json& doc) {
-    return doc.dump() + "\n";
-}
+std::string JsonLine(const nlohmann::json& doc) { return doc.dump() + "\n"; }
 
 }  // namespace
 
@@ -98,7 +96,7 @@ std::string_view ModeName(Mode m) {
 
 // The server pimpl: owns the httplib::Server and the route table.
 class StubWhisper::Impl {
-  public:
+   public:
     explicit Impl(StubWhisper& owner) : owner_(owner) {
         svr_.Get("/v1/audio/health", [this](const httplib::Request&,
                                             httplib::Response& res) {
@@ -107,61 +105,64 @@ class StubWhisper::Impl {
         });
         svr_.Get("/v1/audio/transcriptions/health",
                  [this](const httplib::Request&, httplib::Response& res) {
-                     Respond(res, 200, nlohmann::json{
-                                           {"status", "ok"},
-                                           {"model", "stub"},
-                                       });
+                     Respond(res, 200,
+                             nlohmann::json{
+                                 {"status", "ok"},
+                                 {"model", "stub"},
+                             });
                  });
-        svr_.Get("/__requests", [this](const httplib::Request&,
-                                       httplib::Response& res) {
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& rec : owner_.Requests()) {
-                arr.push_back(JsonOf(rec));
-            }
-            Respond(res, 200, arr);
-        });
+        svr_.Get("/__requests",
+                 [this](const httplib::Request&, httplib::Response& res) {
+                     nlohmann::json arr = nlohmann::json::array();
+                     for (const auto& rec : owner_.Requests()) {
+                         arr.push_back(JsonOf(rec));
+                     }
+                     Respond(res, 200, arr);
+                 });
         svr_.Post("/__mode", [this](const httplib::Request& req,
                                     httplib::Response& res) {
             nlohmann::json doc;
             try {
                 doc = nlohmann::json::parse(req.body);
             } catch (const nlohmann::json::exception&) {
-                Respond(res, 400, nlohmann::json{
-                                      {"detail",
-                                       "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay|binary|"
-                                       "huge|deepnest"},
-                                  });
+                Respond(res, 400,
+                        nlohmann::json{
+                            {"detail",
+                             "mode must be ok|error500|error422|"
+                             "garbage|refuse|delay|binary|"
+                             "huge|deepnest"},
+                        });
                 return;
             }
             const auto it = doc.find("mode");
             std::string name;
             if (!doc.is_object() || it == doc.end() || !it->is_string()) {
-                Respond(res, 400, nlohmann::json{
-                                      {"detail",
-                                       "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay|binary|"
-                                       "huge|deepnest"},
-                                  });
+                Respond(res, 400,
+                        nlohmann::json{
+                            {"detail",
+                             "mode must be ok|error500|error422|"
+                             "garbage|refuse|delay|binary|"
+                             "huge|deepnest"},
+                        });
                 return;
             }
             name = it->get<std::string>();
             Mode m;
             if (!ModeFromString(name, m)) {
-                Respond(res, 400, nlohmann::json{
-                                      {"detail",
-                                       "mode must be ok|error500|error422|"
-                                       "garbage|refuse|delay|binary|"
-                                       "huge|deepnest"},
-                                  });
+                Respond(res, 400,
+                        nlohmann::json{
+                            {"detail",
+                             "mode must be ok|error500|error422|"
+                             "garbage|refuse|delay|binary|"
+                             "huge|deepnest"},
+                        });
                 return;
             }
             owner_.SetMode(m);
             Respond(res, 200, nlohmann::json{{"mode", name}});
         });
         svr_.Post("/v1/audio/transcriptions",
-                  [this](const httplib::Request& req,
-                         httplib::Response& res) {
+                  [this](const httplib::Request& req, httplib::Response& res) {
                       owner_.HandleTranscribe(req, res);
                   });
         svr_.set_exception_handler(
@@ -207,14 +208,15 @@ class StubWhisper::Impl {
         res.set_content(JsonLine(doc), "application/json");
     }
 
-  private:
+   private:
     StubWhisper& owner_;
     httplib::Server svr_;
     int port_bound_ = 0;
 };
 
 StubWhisper::StubWhisper(std::string transcript)
-    : transcript_(std::move(transcript)), impl_(std::make_unique<Impl>(*this)) {}
+    : transcript_(std::move(transcript)),
+      impl_(std::make_unique<Impl>(*this)) {}
 
 StubWhisper::~StubWhisper() { Stop(); }
 
@@ -222,7 +224,7 @@ int StubWhisper::Start(int port) {
     if (!impl_->Listen(port)) {
         return 0;
     }
-    port_ = impl_->bound_port();
+    port_         = impl_->bound_port();
     serve_thread_ = std::thread([this] { impl_->Serve(); });
     return port_;
 }
@@ -282,8 +284,7 @@ void StubWhisper::HandleTranscribe(const httplib::Request& req,
     if (m == Mode::Refuse) {
         // The connection-close analogue (see the header note): both
         // classify retryable at the adapter.
-        Impl::Respond(res, 503,
-                      nlohmann::json{{"detail", "stub refuse mode"}});
+        Impl::Respond(res, 503, nlohmann::json{{"detail", "stub refuse mode"}});
         return;
     }
 
@@ -304,8 +305,8 @@ void StubWhisper::HandleTranscribe(const httplib::Request& req,
         return;
     }
     const auto& file = file_it->second;
-    rec.filename = file.filename;
-    rec.size = file.content.size();
+    rec.filename     = file.filename;
+    rec.size         = file.content.size();
     const std::span<const std::byte> bytes(
         reinterpret_cast<const std::byte*>(file.content.data()),
         file.content.size());
@@ -335,9 +336,10 @@ void StubWhisper::HandleTranscribe(const httplib::Request& req,
             // continuation) interleaved with valid multi-byte text
             // ("grüße"): the adapter's sanitizer must keep the valid
             // glyphs and drop the rest without breaking persistence.
-            const std::string body =
-                std::string("\xff\xfe") + "gr\xC3\xBC" "ze\x80!";
-            res.status = 500;
+            const std::string body = std::string("\xff\xfe") +
+                                     "gr\xC3\xBC"
+                                     "ze\x80!";
+            res.status             = 500;
             res.set_content(body, "application/octet-stream");
             return;
         }

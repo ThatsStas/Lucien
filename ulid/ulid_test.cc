@@ -21,7 +21,7 @@ namespace {
 
 // oklog TestAlizainCompatibility: ms 1469918176385 with ten zero bytes
 // encodes to exactly this string.
-constexpr uint64_t kVectorMs = 1469918176385ULL;
+constexpr uint64_t kVectorMs        = 1469918176385ULL;
 constexpr const char* kVectorString = "01ARYZ6S410000000000000000";
 
 uint64_t NowMs() {
@@ -55,7 +55,7 @@ TEST(KnownAnswer, EncodesAndDecodes) {
 TEST(Encoding, ShapeAndAlphabet) {
     RandomSource src;
     const uint64_t ms = NowMs();
-    const auto id = New(ms, src);
+    const auto id     = New(ms, src);
     ASSERT_TRUE(id.has_value());
     const std::string s = ToString(*id);
     EXPECT_EQ(s.size(), kEncodedSize);
@@ -94,7 +94,7 @@ TEST(Monotonic, IncreasesWithinSameMillisecond) {
 TEST(Monotonic, IncrementsByExactlyOneWhenIncIsOne) {
     FixedSource src(Pattern(5));
     MonotonicEntropy mono(src, 1);
-    const auto first = New(1000, mono);
+    const auto first  = New(1000, mono);
     const auto second = New(1000, mono);
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
@@ -102,8 +102,9 @@ TEST(Monotonic, IncrementsByExactlyOneWhenIncIsOne) {
     // exactly one (oklog random() short-circuits inc <= 1). The increment
     // lands in the last entropy byte, id[15].
     EXPECT_EQ((*second)[15], (*first)[15] + 1);
-    EXPECT_EQ(std::vector<unsigned char>(first->begin(), first->begin() + 15),
-              std::vector<unsigned char>(second->begin(), second->begin() + 15));
+    EXPECT_EQ(
+        std::vector<unsigned char>(first->begin(), first->begin() + 15),
+        std::vector<unsigned char>(second->begin(), second->begin() + 15));
 }
 
 TEST(Monotonic, FreshEntropyAcrossMillisecondBoundary) {
@@ -132,10 +133,12 @@ TEST(Monotonic, OverflowIsReported) {
     struct OverflowSource final : EntropySource {
         void Fill(std::span<unsigned char> out) override {
             if (out.size() == 10) {
-                std::fill(out.begin(), out.end(), 0xFF); // fresh entropy: the maximum
+                std::fill(out.begin(), out.end(),
+                          0xFF);  // fresh entropy: the maximum
             } else {
-                std::fill(out.begin(), out.end(), 0);    // increment candidate, LE
-                out[0] = 1;                             // 1 < inc, accepted
+                std::fill(out.begin(), out.end(),
+                          0);  // increment candidate, LE
+                out[0] = 1;    // 1 < inc, accepted
             }
         }
     };
@@ -151,7 +154,7 @@ TEST(Monotonic, OverflowIsReported) {
 TEST(Monotonic, ZeroEntropyIsReReadNotIncremented) {
     // oklog's IsZero gate re-reads zero entropy instead of incrementing
     // it, so two same-ms calls over an all-zero source both read fresh.
-    FixedSource src; // all zeros
+    FixedSource src;  // all zeros
     MonotonicEntropy mono(src);
     const auto a = New(1000, mono);
     const auto b = New(1000, mono);
@@ -170,7 +173,7 @@ TEST(Monotonic, CarryPropagatesFromLoToHi) {
         0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     FixedSource src(pattern);
     MonotonicEntropy mono(src, 1);
-    const auto first = New(1000, mono);
+    const auto first  = New(1000, mono);
     const auto second = New(1000, mono);
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
@@ -189,15 +192,15 @@ TEST(Monotonic, IncTwoAlwaysAddsTwo) {
         void Fill(std::span<unsigned char> out) override {
             std::fill(out.begin(), out.end(), 0);
             if (out.size() == 1) {
-                out[0] = 1;                    // sampler candidate: accepted
+                out[0] = 1;  // sampler candidate: accepted
             } else {
-                out[out.size() - 1] = 5;       // fresh entropy ends in 5
+                out[out.size() - 1] = 5;  // fresh entropy ends in 5
             }
         }
     };
     TwoSource src;
     MonotonicEntropy mono(src, 2);
-    const auto first = New(1000, mono);
+    const auto first  = New(1000, mono);
     const auto second = New(1000, mono);
     ASSERT_TRUE(first.has_value());
     ASSERT_TRUE(second.has_value());
@@ -212,7 +215,8 @@ TEST(DefaultInc, MatchesMathMaxUint32) {
 
 TEST(Parse, RejectsWrongSizes) {
     EXPECT_EQ(Parse("").error(), Error::DataSize);
-    EXPECT_EQ(Parse(std::string(kVectorString).substr(0, 25)).error(), Error::DataSize);
+    EXPECT_EQ(Parse(std::string(kVectorString).substr(0, 25)).error(),
+              Error::DataSize);
     EXPECT_EQ(Parse(std::string(kVectorString) + "0").error(), Error::DataSize);
 }
 
@@ -220,10 +224,11 @@ TEST(Parse, RejectsInvalidCharacters) {
     // oklog TestParseStrictInvalidCharacters: 0x00 and 0xFF at every index,
     // plus the punctuation and excluded Crockford lookalikes.
     for (std::size_t i = 0; i < kEncodedSize; ++i) {
-        const std::array<int, 9> bad_values = {0x00, 0xFF, '!', '-', '_', '+', '/', '.', ':'};
+        const std::array<int, 9> bad_values = {0x00, 0xFF, '!', '-', '_',
+                                               '+',  '/',  '.', ':'};
         for (const int bad : bad_values) {
             std::string s(kVectorString);
-            s[i] = static_cast<char>(bad);
+            s[i]         = static_cast<char>(bad);
             const auto r = Parse(s);
             ASSERT_FALSE(r.has_value()) << "index " << i;
             EXPECT_EQ(r.error(), Error::InvalidCharacters) << "index " << i;
@@ -239,7 +244,8 @@ TEST(Parse, RejectsInvalidCharacters) {
 TEST(Parse, RejectsOverflowLeadingCharacter) {
     // First character > '7' exceeds the 128-bit depth (oklog issue #9).
     for (const char* lead : {"8", "9", "A", "Z"}) {
-        std::string s = std::string(lead) + std::string(kVectorString).substr(1);
+        std::string s =
+            std::string(lead) + std::string(kVectorString).substr(1);
         EXPECT_EQ(Parse(s).error(), Error::Overflow) << lead;
     }
     // '7' as the leading character is valid.
@@ -249,7 +255,8 @@ TEST(Parse, RejectsOverflowLeadingCharacter) {
 TEST(Parse, AcceptsLowercaseLikeTheOklogDecTable) {
     std::string lower(kVectorString);
     for (char& c : lower) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
     }
     const auto r = Parse(lower);
     ASSERT_TRUE(r.has_value());
@@ -266,7 +273,8 @@ TEST(New, RejectsTimesBeyondFortyEightBits) {
 
 TEST(Time, ExtractsFortyEightBitStamp) {
     FixedSource src;
-    for (const uint64_t ms : {static_cast<uint64_t>(0), static_cast<uint64_t>(1), kVectorMs, kMaxTime}) {
+    for (const uint64_t ms : {static_cast<uint64_t>(0),
+                              static_cast<uint64_t>(1), kVectorMs, kMaxTime}) {
         const auto id = New(ms, src);
         ASSERT_TRUE(id.has_value());
         EXPECT_EQ(TimeMs(*id), ms);

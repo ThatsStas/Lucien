@@ -43,9 +43,9 @@ struct Config {
 
     // Backoff per DESIGN 4: next_retry_at = now + min(base*factor^n, cap).
     int64_t backoff_base_seconds = 0;
-    int64_t backoff_factor = 0;
-    int64_t backoff_cap_seconds = 0;
-    int64_t max_retries = 0;
+    int64_t backoff_factor       = 0;
+    int64_t backoff_cap_seconds  = 0;
+    int64_t max_retries          = 0;
 
     // Bounds the worker's sleep even when no wake signal arrives: DESIGN 6
     // rule 2 demands "a lost signal degrades to a delayed retry, never a
@@ -53,7 +53,7 @@ struct Config {
     int64_t worker_idle_poll_seconds = 0;
 
     int64_t trash_retention_days = 0;
-    int64_t max_upload_mb = 0;
+    int64_t max_upload_mb        = 0;
 
     // TLS is present from day one but unused in v1 (DESIGN 12): the VPN
     // provides transport security; enabling TLS later is a config change.

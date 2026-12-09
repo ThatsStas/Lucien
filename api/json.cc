@@ -6,7 +6,6 @@
 #include "api/json.h"
 
 #include <nlohmann/json.hpp>
-
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,33 +18,33 @@ namespace {
 using oj = nlohmann::ordered_json;
 
 oj TagToJson(const domain::Tag& t) {
-    oj o = oj::object();
+    oj o      = oj::object();
     o["name"] = t.name;
-    o["by"] = t.by;
+    o["by"]   = t.by;
     return o;
 }
 
 oj SourceToJson(const domain::Source& s) {
-    oj o = oj::object();
+    oj o      = oj::object();
     o["kind"] = s.kind;
-    o["url"] = s.url.has_value() ? oj(*s.url) : oj(nullptr);
+    o["url"]  = s.url.has_value() ? oj(*s.url) : oj(nullptr);
     return o;
 }
 
 oj EntryToJson(const domain::Entry& e) {
-    oj o = oj::object();
-    o["id"] = e.id;
-    o["ts"] = store::FormatTimestamp(e.ts);
+    oj o      = oj::object();
+    o["id"]   = e.id;
+    o["ts"]   = store::FormatTimestamp(e.ts);
     o["kind"] = e.kind;
     o["text"] = e.text;
     return o;
 }
 
 oj ProcessingToJson(const domain::Processing& pr) {
-    oj o = oj::object();
-    o["step"] = pr.step;
-    o["status"] = pr.status;
-    o["retry_count"] = pr.retry_count;
+    oj o               = oj::object();
+    o["step"]          = pr.step;
+    o["status"]        = pr.status;
+    o["retry_count"]   = pr.retry_count;
     o["next_retry_at"] = pr.next_retry_at.has_value()
                              ? oj(store::FormatTimestamp(*pr.next_retry_at))
                              : oj(nullptr);
@@ -55,51 +54,52 @@ oj ProcessingToJson(const domain::Processing& pr) {
 }
 
 oj DedupToJson(const domain::Dedup& dd) {
-    oj o = oj::object();
+    oj o          = oj::object();
     o["url_hash"] = dd.url_hash.has_value() ? oj(*dd.url_hash) : oj(nullptr);
     o["content_hash"] = dd.content_hash;
-    oj resaved = oj::array();
-    for (const auto& t : dd.resaved) resaved.push_back(store::FormatTimestamp(t));
+    oj resaved        = oj::array();
+    for (const auto& t : dd.resaved)
+        resaved.push_back(store::FormatTimestamp(t));
     o["resaved"] = resaved;
     return o;
 }
 
 }  // namespace
 
-std::string JsonQuoted(std::string_view s) {
-    return nlohmann::json(s).dump();
-}
+std::string JsonQuoted(std::string_view s) { return nlohmann::json(s).dump(); }
 
 std::string ErrorEnvelope(std::string_view msg) {
-    oj o = oj::object();
+    oj o       = oj::object();
     o["error"] = std::string(msg);
     return o.dump();
 }
 
 std::string SerializeNoteCompact(const domain::Note& n) {
     // The codec's fixed field order, compact.
-    oj doc = oj::object();
-    doc["id"] = n.id;
-    doc["created"] = store::FormatTimestamp(n.created);
-    doc["modified"] = store::FormatTimestamp(n.modified);
-    doc["state"] = n.state;
+    oj doc                  = oj::object();
+    doc["id"]               = n.id;
+    doc["created"]          = store::FormatTimestamp(n.created);
+    doc["modified"]         = store::FormatTimestamp(n.modified);
+    doc["state"]            = n.state;
     doc["state_changed_at"] = store::FormatTimestamp(n.state_changed_at);
-    oj tags = oj::array();
-    for (const auto& t : n.tags) tags.push_back(TagToJson(t));
-    doc["tags"] = tags;
+    oj tags                 = oj::array();
+    for (const auto& t : n.tags)
+        tags.push_back(TagToJson(t));
+    doc["tags"]     = tags;
     doc["priority"] = n.priority;
-    doc["source"] = SourceToJson(n.source);
-    oj entries = oj::array();
-    for (const auto& e : n.entries) entries.push_back(EntryToJson(e));
-    doc["entries"] = entries;
-    doc["processing"] = ProcessingToJson(n.processing);
-    doc["remind_at"] = n.remind_at.has_value()
-                           ? oj(store::FormatTimestamp(*n.remind_at))
-                           : oj(nullptr);
+    doc["source"]   = SourceToJson(n.source);
+    oj entries      = oj::array();
+    for (const auto& e : n.entries)
+        entries.push_back(EntryToJson(e));
+    doc["entries"]     = entries;
+    doc["processing"]  = ProcessingToJson(n.processing);
+    doc["remind_at"]   = n.remind_at.has_value()
+                             ? oj(store::FormatTimestamp(*n.remind_at))
+                             : oj(nullptr);
     doc["defer_until"] = n.defer_until.has_value()
                              ? oj(store::FormatTimestamp(*n.defer_until))
                              : oj(nullptr);
-    doc["dedup"] = DedupToJson(n.dedup);
+    doc["dedup"]       = DedupToJson(n.dedup);
     return doc.dump();
 }
 
@@ -108,24 +108,25 @@ std::string SerializeListResult(const index::ListResult& r) {
     // source, processing (step/status only), snippet.
     oj notes = oj::array();
     for (const auto& s : r.notes) {
-        oj o = oj::object();
-        o["id"] = s.id;
+        oj o       = oj::object();
+        o["id"]    = s.id;
         o["state"] = s.state;
-        oj tags = oj::array();
-        for (const auto& t : s.tags) tags.push_back(TagToJson(t));
-        o["tags"] = tags;
-        o["priority"] = s.priority;
-        o["created"] = store::FormatTimestamp(s.created);
-        o["modified"] = store::FormatTimestamp(s.modified);
-        o["source"] = SourceToJson(s.source);
-        oj proc = oj::object();
-        proc["step"] = s.proc.step;
-        proc["status"] = s.proc.status;
+        oj tags    = oj::array();
+        for (const auto& t : s.tags)
+            tags.push_back(TagToJson(t));
+        o["tags"]       = tags;
+        o["priority"]   = s.priority;
+        o["created"]    = store::FormatTimestamp(s.created);
+        o["modified"]   = store::FormatTimestamp(s.modified);
+        o["source"]     = SourceToJson(s.source);
+        oj proc         = oj::object();
+        proc["step"]    = s.proc.step;
+        proc["status"]  = s.proc.status;
         o["processing"] = proc;
-        o["snippet"] = s.snippet;
+        o["snippet"]    = s.snippet;
         notes.push_back(o);
     }
-    oj doc = oj::object();
+    oj doc       = oj::object();
     doc["notes"] = notes;
     doc["total"] = r.total;
     return doc.dump();
@@ -134,12 +135,12 @@ std::string SerializeListResult(const index::ListResult& r) {
 std::string SerializeTags(const std::vector<index::TagCount>& tags) {
     oj arr = oj::array();
     for (const auto& tc : tags) {
-        oj o = oj::object();
-        o["tag"] = tc.tag;
+        oj o       = oj::object();
+        o["tag"]   = tc.tag;
         o["count"] = tc.count;
         arr.push_back(o);
     }
-    oj doc = oj::object();
+    oj doc      = oj::object();
     doc["tags"] = arr;
     return doc.dump();
 }

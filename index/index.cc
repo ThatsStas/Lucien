@@ -50,8 +50,8 @@ using store::StoreErrorKind;
             continue;  // raced with another creator: leave it alone
         }
         std::error_code pec;
-        fs::permissions(*it, fs::perms::owner_all,
-                        fs::perm_options::replace, pec);
+        fs::permissions(*it, fs::perms::owner_all, fs::perm_options::replace,
+                        pec);
         if (pec) {
             return std::unexpected(pec.message());
         }
@@ -75,8 +75,8 @@ std::string FmtDbTime(std::chrono::system_clock::time_point tp) {
     // conceivable tm expansion (multi-digit era years included) at 73.
     char buf[80];
     std::snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02dZ",
-                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                  tm.tm_hour, tm.tm_min, tm.tm_sec);
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
+                  tm.tm_min, tm.tm_sec);
     return buf;
 }
 
@@ -103,7 +103,7 @@ struct Bound {
 
 // A prepared, bound statement the caller steps and finalizes. Move-only.
 class StmtHandle {
-  public:
+   public:
     StmtHandle() = default;
     explicit StmtHandle(sqlite3_stmt* st) : st_(st) {}
     ~StmtHandle() { reset(); }
@@ -111,12 +111,12 @@ class StmtHandle {
     StmtHandle& operator=(StmtHandle&& o) noexcept {
         if (this != &o) {
             reset();
-            st_ = o.st_;
+            st_   = o.st_;
             o.st_ = nullptr;
         }
         return *this;
     }
-    StmtHandle(const StmtHandle&) = delete;
+    StmtHandle(const StmtHandle&)            = delete;
     StmtHandle& operator=(const StmtHandle&) = delete;
 
     sqlite3_stmt* get() const { return st_; }
@@ -127,7 +127,7 @@ class StmtHandle {
         }
     }
 
-  private:
+   private:
     sqlite3_stmt* st_ = nullptr;
 };
 
@@ -188,8 +188,8 @@ void BindAll(sqlite3_stmt* st, std::span<const Bound> args) {
 // The unbound variant for pragmas, transactions and table wipes.
 // ROW is tolerated: the journal_mode/busy_timeout pragmas answer with
 // a result row, and stepping those is the point.
-[[nodiscard]] std::expected<void, std::string> Run(
-    sqlite3* db, const char* sql) {
+[[nodiscard]] std::expected<void, std::string> Run(sqlite3* db,
+                                                   const char* sql) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) {
         return std::unexpected(std::string(sqlite3_errmsg(db)));
@@ -246,8 +246,7 @@ constexpr const char* kSchema[] = {
 
 // upsertIn (index.go:122-159): drop the note's tags and entry texts,
 // INSERT OR REPLACE the filter row, re-insert tags and entries.
-std::expected<void, std::string> UpsertIn(sqlite3* db,
-                                          const domain::Note& n) {
+std::expected<void, std::string> UpsertIn(sqlite3* db, const domain::Note& n) {
     if (auto r = RunBound(db, "DELETE FROM tags WHERE note_id=?",
                           {Bound::Text(n.id)});
         !r) {
@@ -274,22 +273,18 @@ std::expected<void, std::string> UpsertIn(sqlite3* db,
             "id,state,created,modified,priority,source_kind,url_hash,"
             "content_hash,processing_step,processing_status,next_retry_at,"
             "remind_at,defer_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            {Bound::Text(n.id),
-             Bound::Text(n.state),
+            {Bound::Text(n.id), Bound::Text(n.state),
              Bound::Text(FmtDbTime(n.created)),
-             Bound::Text(FmtDbTime(n.modified)),
-             Bound::Int(n.priority),
+             Bound::Text(FmtDbTime(n.modified)), Bound::Int(n.priority),
              Bound::Text(n.source.kind),
              url_hash ? Bound::Text(*url_hash) : Bound::Null(),
              content_hash ? Bound::Text(*content_hash) : Bound::Null(),
-             Bound::Text(n.processing.step),
-             Bound::Text(n.processing.status),
+             Bound::Text(n.processing.step), Bound::Text(n.processing.status),
              FmtDbTimeOpt(n.processing.next_retry_at)
                  ? Bound::Text(*FmtDbTimeOpt(n.processing.next_retry_at))
                  : Bound::Null(),
-             FmtDbTimeOpt(n.remind_at)
-                 ? Bound::Text(*FmtDbTimeOpt(n.remind_at))
-                 : Bound::Null(),
+             FmtDbTimeOpt(n.remind_at) ? Bound::Text(*FmtDbTimeOpt(n.remind_at))
+                                       : Bound::Null(),
              FmtDbTimeOpt(n.defer_until)
                  ? Bound::Text(*FmtDbTimeOpt(n.defer_until))
                  : Bound::Null()});
@@ -297,11 +292,11 @@ std::expected<void, std::string> UpsertIn(sqlite3* db,
         return r;
     }
     for (const auto& t : n.tags) {
-        if (auto r = RunBound(db,
-                              "INSERT INTO tags(note_id,tag,tag_by) "
-                              "VALUES(?,?,?)",
-                              {Bound::Text(n.id), Bound::Text(t.name),
-                               Bound::Text(t.by)});
+        if (auto r = RunBound(
+                db,
+                "INSERT INTO tags(note_id,tag,tag_by) "
+                "VALUES(?,?,?)",
+                {Bound::Text(n.id), Bound::Text(t.name), Bound::Text(t.by)});
             !r) {
             return r;
         }
@@ -309,12 +304,12 @@ std::expected<void, std::string> UpsertIn(sqlite3* db,
     for (const auto& e : n.entries) {
         // index.go:153-154: fmt.Sprint(e.ID) — the decimal text of the
         // entry id; the read side casts it back for ordering.
-        if (auto r = RunBound(db,
-                              "INSERT INTO entries_fts(note_id,entry_id,text) "
-                              "VALUES(?,?,?)",
-                              {Bound::Text(n.id),
-                               Bound::Text(std::to_string(e.id)),
-                               Bound::Text(e.text)});
+        if (auto r =
+                RunBound(db,
+                         "INSERT INTO entries_fts(note_id,entry_id,text) "
+                         "VALUES(?,?,?)",
+                         {Bound::Text(n.id), Bound::Text(std::to_string(e.id)),
+                          Bound::Text(e.text)});
             !r) {
             return r;
         }
@@ -324,12 +319,11 @@ std::expected<void, std::string> UpsertIn(sqlite3* db,
 
 // removeIn (index.go:174-186): every table's rows for the id, in Go's
 // order. Unknown ids are a no-op (DELETE matches nothing).
-std::expected<void, std::string> RemoveIn(sqlite3* db,
-                                          const std::string& id) {
-    for (const char* q : {"DELETE FROM notes WHERE id=?",
-                          "DELETE FROM tags WHERE note_id=?",
-                          "DELETE FROM entries_fts WHERE note_id=?",
-                          "DELETE FROM embeddings WHERE note_id=?"}) {
+std::expected<void, std::string> RemoveIn(sqlite3* db, const std::string& id) {
+    for (const char* q :
+         {"DELETE FROM notes WHERE id=?", "DELETE FROM tags WHERE note_id=?",
+          "DELETE FROM entries_fts WHERE note_id=?",
+          "DELETE FROM embeddings WHERE note_id=?"}) {
         if (auto r = RunBound(db, q, {Bound::Text(id)}); !r) {
             return r;
         }
@@ -339,7 +333,7 @@ std::expected<void, std::string> RemoveIn(sqlite3* db,
 
 // index.go:261-265.
 constexpr int kDefaultLimit = 100;
-constexpr int kMaxLimit = 1000;
+constexpr int kMaxLimit     = 1000;
 constexpr int kSnippetRunes = 200;
 
 std::string ColText(sqlite3_stmt* st, int col) {
@@ -364,7 +358,8 @@ std::string EscapeLike(std::string s) {
 std::string JoinConds(const std::vector<std::string>& conds) {
     std::string out;
     for (std::size_t i = 0; i < conds.size(); ++i) {
-        if (i > 0) out += " AND ";
+        if (i > 0)
+            out += " AND ";
         out += conds[i];
     }
     return out;
@@ -376,25 +371,29 @@ std::string JoinConds(const std::vector<std::string>& conds) {
 // yields 0xFFFD and advances ONE byte, exactly as Go's []rune conversion
 // sanitises per byte.
 unsigned DecodeRune(const std::string& s, std::size_t* i) {
-    const std::size_t n = s.size();
-    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
+    const std::size_t n   = s.size();
+    const auto* p         = reinterpret_cast<const unsigned char*>(s.data());
     const unsigned char c = p[*i];
     if (c < 0x80) {
         *i += 1;
         return c;
     }
-    unsigned extra = 0;
+    unsigned extra   = 0;
     unsigned char lo = 0x80, hi = 0xBF;
     if (c >= 0xC2 && c <= 0xDF) {
         extra = 1;
     } else if (c >= 0xE0 && c <= 0xEF) {
         extra = 2;
-        if (c == 0xE0) lo = 0xA0;  // excludes overlongs
-        if (c == 0xED) hi = 0x9F;  // excludes surrogates
+        if (c == 0xE0)
+            lo = 0xA0;  // excludes overlongs
+        if (c == 0xED)
+            hi = 0x9F;  // excludes surrogates
     } else if (c >= 0xF0 && c <= 0xF4) {
         extra = 3;
-        if (c == 0xF0) lo = 0x90;  // excludes overlongs
-        if (c == 0xF4) hi = 0x8F;  // excludes > U+10FFFF
+        if (c == 0xF0)
+            lo = 0x90;  // excludes overlongs
+        if (c == 0xF4)
+            hi = 0x8F;  // excludes > U+10FFFF
     } else {
         *i += 1;  // continuation byte or invalid lead
         return 0xFFFD;
@@ -405,7 +404,7 @@ unsigned DecodeRune(const std::string& s, std::size_t* i) {
     }
     unsigned cp = c & (0x7Fu >> (extra + 1));
     for (std::size_t k = 1; k <= extra; ++k) {
-        const unsigned char ck = p[*i + k];
+        const unsigned char ck  = p[*i + k];
         const unsigned char klo = (k == 1) ? lo : 0x80;
         const unsigned char khi = (k == 1) ? hi : 0xBF;
         if (ck < klo || ck > khi) {
@@ -421,7 +420,7 @@ unsigned DecodeRune(const std::string& s, std::size_t* i) {
 // Counts UNICODE CODE POINTS the way Go's []rune conversion does: each
 // invalid byte is one replacement rune.
 int CountRunes(const std::string& s) {
-    int n = 0;
+    int n         = 0;
     std::size_t i = 0;
     while (i < s.size()) {
         (void)DecodeRune(s, &i);
@@ -440,7 +439,7 @@ std::string TruncateRunes(const std::string& s, int max_runes) {
     std::string out;
     out.reserve(s.size());
     std::size_t i = 0;
-    int runes = 0;
+    int runes     = 0;
     while (i < s.size() && runes < max_runes) {
         const unsigned cp = DecodeRune(s, &i);
         if (cp < 0x80) {
@@ -497,16 +496,15 @@ std::string TruncateRunes(const std::string& s, int max_runes) {
 [[nodiscard]] std::expected<std::string, std::string> SnippetOf(
     sqlite3* db, const std::string& id) {
     const std::vector<Bound> arg{Bound::Text(id)};
-    auto p = PrepareBound(
-        db,
-        "SELECT text FROM entries_fts WHERE note_id=? "
-        "ORDER BY CAST(entry_id AS INTEGER) LIMIT 1",
-        arg);
+    auto p = PrepareBound(db,
+                          "SELECT text FROM entries_fts WHERE note_id=? "
+                          "ORDER BY CAST(entry_id AS INTEGER) LIMIT 1",
+                          arg);
     if (!p) {
         return std::unexpected(p.error());
     }
     StmtHandle st = std::move(*p);
-    const int rc = sqlite3_step(st.get());
+    const int rc  = sqlite3_step(st.get());
     if (rc == SQLITE_ROW) {
         const std::string text = ColText(st.get(), 0);
         // index.go:418-422: the ORIGINAL bytes pass through whenever
@@ -542,11 +540,10 @@ std::expected<std::unique_ptr<Index>, StoreError> Index::Open(
         return std::unexpected(
             StoreError{StoreErrorKind::Io, "index dir: " + r.error()});
     }
-    auto x = std::unique_ptr<Index>(new Index(path));
-    sqlite3* db = nullptr;
+    auto x       = std::unique_ptr<Index>(new Index(path));
+    sqlite3* db  = nullptr;
     const int rc = sqlite3_open_v2(
-        path.c_str(), &db,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
     if (rc != SQLITE_OK) {
         // index.go:37-40: "index open: %w". A failed open may still
         // hand back a handle; close it.
@@ -563,25 +560,24 @@ std::expected<std::unique_ptr<Index>, StoreError> Index::Open(
     // heals via reindex). The plan's phase-3 pin adds foreign_keys=ON
     // (a no-op over the FK-free schema; pinning keeps the capability
     // surface deterministic across engines).
-    for (const char* p : {"PRAGMA journal_mode=WAL",
-                          "PRAGMA synchronous=NORMAL",
-                          "PRAGMA busy_timeout=5000",
-                          "PRAGMA foreign_keys=ON"}) {
+    for (const char* p :
+         {"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL",
+          "PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"}) {
         if (auto r = Run(db, p); !r) {
             // Close THROUGH the Index so impl_->db is nulled: a raw
             // close here would leave the destructor's Close() shutting
             // the same dangling handle down a second time.
             x->Close();
-            return std::unexpected(StoreError{
-                StoreErrorKind::Io, "index pragma: " + r.error()});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, "index pragma: " + r.error()});
         }
     }
     // index.go:56-59: the schema, idempotent.
     for (const char* s : kSchema) {
         if (auto r = Run(db, s); !r) {
             x->Close();  // same null-through discipline as above
-            return std::unexpected(StoreError{
-                StoreErrorKind::Io, "index schema: " + r.error()});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, "index schema: " + r.error()});
         }
     }
     return std::unique_ptr<Index>(std::move(x));
@@ -648,20 +644,18 @@ std::expected<int, StoreError> Index::Reindex(
     if (auto r = Run(impl_->db, "BEGIN"); !r) {
         return std::unexpected(StoreError{StoreErrorKind::Io, r.error()});
     }
-    for (const char* q : {"DELETE FROM notes", "DELETE FROM tags",
-                          "DELETE FROM entries_fts",
-                          "DELETE FROM embeddings"}) {
+    for (const char* q :
+         {"DELETE FROM notes", "DELETE FROM tags", "DELETE FROM entries_fts",
+          "DELETE FROM embeddings"}) {
         if (auto rr = Run(impl_->db, q); !rr) {
             RollbackQuiet(impl_->db);
-            return std::unexpected(
-                StoreError{StoreErrorKind::Io, rr.error()});
+            return std::unexpected(StoreError{StoreErrorKind::Io, rr.error()});
         }
     }
     for (const auto& n : notes) {
         if (auto rr = UpsertIn(impl_->db, n); !rr) {
             RollbackQuiet(impl_->db);
-            return std::unexpected(
-                StoreError{StoreErrorKind::Io, rr.error()});
+            return std::unexpected(StoreError{StoreErrorKind::Io, rr.error()});
         }
     }
     if (auto r = Run(impl_->db, "COMMIT"); !r) {
@@ -694,7 +688,8 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
     if (!f.states.empty()) {
         std::string ph;
         for (std::size_t i = 0; i < f.states.size(); ++i) {
-            if (i > 0) ph += ",";
+            if (i > 0)
+                ph += ",";
             ph += "?";
         }
         conds.push_back("state IN (" + ph + ")");
@@ -707,8 +702,9 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
         args.push_back(Bound::Text(t));
     }
     if (!f.q.empty()) {
-        conds.push_back("id IN (SELECT DISTINCT note_id FROM entries_fts "
-                        "WHERE text LIKE ? ESCAPE '\\')");
+        conds.push_back(
+            "id IN (SELECT DISTINCT note_id FROM entries_fts "
+            "WHERE text LIKE ? ESCAPE '\\')");
         args.push_back(Bound::Text("%" + EscapeLike(f.q) + "%"));
     }
     if (f.min_age > std::chrono::seconds(0)) {
@@ -724,8 +720,9 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
         args.push_back(Bound::Text(FmtDbTime(*f.modified_since)));
     }
     if (f.remind_due) {
-        conds.push_back("remind_at IS NOT NULL AND remind_at <= ? "
-                        "AND state NOT IN ('done','archived')");
+        conds.push_back(
+            "remind_at IS NOT NULL AND remind_at <= ? "
+            "AND state NOT IN ('done','archived')");
         args.push_back(Bound::Text(FmtDbTime(f.now)));
     }
     if (f.defer_due) {
@@ -736,25 +733,23 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
         conds.push_back("processing_status = ?");
         args.push_back(Bound::Text(f.processing_status));
     }
-    const std::string where =
-        conds.empty() ? "" : " WHERE " + JoinConds(conds);
+    const std::string where = conds.empty() ? "" : " WHERE " + JoinConds(conds);
 
     // index.go:328-331: the total match count, before limit/offset.
     auto total_p =
         PrepareBound(impl_->db, "SELECT count(*) FROM notes" + where, args);
     if (!total_p) {
-        return std::unexpected(
-            StoreError{StoreErrorKind::Io, total_p.error()});
+        return std::unexpected(StoreError{StoreErrorKind::Io, total_p.error()});
     }
     int total = 0;
     {
         StmtHandle st = std::move(*total_p);
-        const int rc = sqlite3_step(st.get());
+        const int rc  = sqlite3_step(st.get());
         if (rc == SQLITE_ROW) {
             total = sqlite3_column_int(st.get(), 0);
         } else if (rc != SQLITE_DONE) {
-            return std::unexpected(StoreError{
-                StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
         }
     }
 
@@ -765,12 +760,11 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
     auto page_p = PrepareBound(
         impl_->db,
         "SELECT id,state,priority,created,modified,source_kind,"
-        "processing_step,processing_status FROM notes" + where +
-            " ORDER BY modified DESC, id DESC LIMIT ? OFFSET ?",
+        "processing_step,processing_status FROM notes" +
+            where + " ORDER BY modified DESC, id DESC LIMIT ? OFFSET ?",
         page_args);
     if (!page_p) {
-        return std::unexpected(
-            StoreError{StoreErrorKind::Io, page_p.error()});
+        return std::unexpected(StoreError{StoreErrorKind::Io, page_p.error()});
     }
 
     // Materialize the page first (index.go:339-341): the per-row
@@ -786,20 +780,20 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
             const int rc = sqlite3_step(st.get());
             if (rc == SQLITE_ROW) {
                 RawRow r;
-                r.id = ColText(st.get(), 0);
-                r.state = ColText(st.get(), 1);
+                r.id       = ColText(st.get(), 0);
+                r.state    = ColText(st.get(), 1);
                 r.priority = sqlite3_column_int(st.get(), 2);
-                r.created = ColText(st.get(), 3);
+                r.created  = ColText(st.get(), 3);
                 r.modified = ColText(st.get(), 4);
-                r.kind = ColText(st.get(), 5);
-                r.step = ColText(st.get(), 6);
-                r.status = ColText(st.get(), 7);
+                r.kind     = ColText(st.get(), 5);
+                r.step     = ColText(st.get(), 6);
+                r.status   = ColText(st.get(), 7);
                 raw.push_back(std::move(r));
             } else if (rc == SQLITE_DONE) {
                 break;
             } else {
-                return std::unexpected(StoreError{
-                    StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
+                return std::unexpected(
+                    StoreError{StoreErrorKind::Io, sqlite3_errmsg(impl_->db)});
             }
         }
     }
@@ -809,11 +803,11 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
     out.notes.reserve(raw.size());
     for (const auto& r : raw) {
         Summary s;
-        s.id = r.id;
-        s.state = r.state;
-        s.priority = r.priority;
+        s.id          = r.id;
+        s.state       = r.state;
+        s.priority    = r.priority;
         s.source.kind = r.kind;
-        s.proc.step = r.step;
+        s.proc.step   = r.step;
         s.proc.status = r.status;
         // index.go:370-375: the corrupt-cell wrap. The inner text is
         // the codec's parse message (Go carries time.Parse's).
@@ -821,28 +815,24 @@ std::expected<ListResult, StoreError> Index::Query(const Filters& f) {
         if (!pc) {
             return std::unexpected(StoreError{
                 StoreErrorKind::Io,
-                "index corrupt created \"" + r.created + "\": " +
-                    pc.error()});
+                "index corrupt created \"" + r.created + "\": " + pc.error()});
         }
         s.created = *pc;
-        auto pm = store::ParseTimestamp(r.modified);
+        auto pm   = store::ParseTimestamp(r.modified);
         if (!pm) {
             return std::unexpected(StoreError{
-                StoreErrorKind::Io,
-                "index corrupt modified \"" + r.modified + "\": " +
-                    pm.error()});
+                StoreErrorKind::Io, "index corrupt modified \"" + r.modified +
+                                        "\": " + pm.error()});
         }
         s.modified = *pm;
-        auto tg = TagsOf(impl_->db, s.id);
+        auto tg    = TagsOf(impl_->db, s.id);
         if (!tg) {
-            return std::unexpected(
-                StoreError{StoreErrorKind::Io, tg.error()});
+            return std::unexpected(StoreError{StoreErrorKind::Io, tg.error()});
         }
-        s.tags = std::move(*tg);
+        s.tags  = std::move(*tg);
         auto sn = SnippetOf(impl_->db, s.id);
         if (!sn) {
-            return std::unexpected(
-                StoreError{StoreErrorKind::Io, sn.error()});
+            return std::unexpected(StoreError{StoreErrorKind::Io, sn.error()});
         }
         s.snippet = std::move(*sn);
         out.notes.push_back(std::move(s));
@@ -863,12 +853,12 @@ std::expected<std::vector<std::string>, StoreError> Index::DiscoverDue(
     }
     // index.go:431-434: the discovery query, verbatim.
     std::vector<Bound> args{Bound::Text(FmtDbTime(now)), Bound::Int(limit)};
-    auto p = PrepareBound(
-        impl_->db,
-        "SELECT id FROM notes WHERE processing_status = 'pending' "
-        "AND (next_retry_at IS NULL OR next_retry_at <= ?) "
-        "AND processing_step != 'none' ORDER BY created LIMIT ?",
-        args);
+    auto p =
+        PrepareBound(impl_->db,
+                     "SELECT id FROM notes WHERE processing_status = 'pending' "
+                     "AND (next_retry_at IS NULL OR next_retry_at <= ?) "
+                     "AND processing_step != 'none' ORDER BY created LIMIT ?",
+                     args);
     if (!p) {
         return std::unexpected(StoreError{StoreErrorKind::Io, p.error()});
     }
@@ -888,8 +878,7 @@ std::expected<std::vector<std::string>, StoreError> Index::DiscoverDue(
     return ids;
 }
 
-std::expected<std::optional<std::chrono::system_clock::time_point>,
-              StoreError>
+std::expected<std::optional<std::chrono::system_clock::time_point>, StoreError>
 Index::EarliestRetry(std::chrono::system_clock::time_point now) {
     std::lock_guard lock(impl_->mu);
     if (!impl_->db) {
@@ -908,7 +897,7 @@ Index::EarliestRetry(std::chrono::system_clock::time_point now) {
         return std::unexpected(StoreError{StoreErrorKind::Io, p.error()});
     }
     StmtHandle st = std::move(*p);
-    const int rc = sqlite3_step(st.get());
+    const int rc  = sqlite3_step(st.get());
     if (rc == SQLITE_DONE) {
         // index.go:459-461: no rows means no timer, not an error.
         return std::optional<std::chrono::system_clock::time_point>{
@@ -987,7 +976,7 @@ std::string Index::PragmaValue(std::string_view name) {
     std::string out;
     if (sqlite3_step(st) == SQLITE_ROW) {
         const auto* txt = sqlite3_column_text(st, 0);
-        out = txt ? reinterpret_cast<const char*>(txt) : "";
+        out             = txt ? reinterpret_cast<const char*>(txt) : "";
     }
     sqlite3_finalize(st);
     return out;

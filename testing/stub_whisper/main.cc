@@ -7,8 +7,6 @@
 // Prints "event=stub_listen addr=127.0.0.1:<port> mode=<mode>" on stderr
 // once listening (the harness contract), serves until SIGINT/SIGTERM.
 
-#include "testing/stub_whisper/stub_whisper.h"
-
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -16,6 +14,8 @@
 #include <cstdlib>
 #include <string>
 #include <thread>
+
+#include "testing/stub_whisper/stub_whisper.h"
 
 namespace {
 
@@ -31,14 +31,14 @@ void OnSignal(int) { g_stop.store(true); }
 }  // namespace
 
 int main(int argc, char** argv) {
-    int port = 0;
-    std::string mode_s = "ok";
+    int port               = 0;
+    std::string mode_s     = "ok";
     std::string transcript = "stub transcript";
     std::string record;
     long long delay_ms = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        auto next = [&]() -> const char* {
+        auto next             = [&]() -> const char* {
             if (i + 1 >= argc) {
                 Usage((arg + " needs a value").c_str());
             }
@@ -78,8 +78,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "stub_whisper: listen failed\n");
         return 1;
     }
-    std::fprintf(stderr, "event=stub_listen addr=127.0.0.1:%d mode=%s\n",
-                 bound, std::string(ModeName(mode)).c_str());
+    std::fprintf(stderr, "event=stub_listen addr=127.0.0.1:%d mode=%s\n", bound,
+                 std::string(ModeName(mode)).c_str());
 
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);

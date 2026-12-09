@@ -1,18 +1,17 @@
 #include "store/git.h"
 
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <cerrno>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <system_error>
 #include <utility>
-
-#include <fcntl.h>
 
 namespace lucien::store {
 namespace {
@@ -23,7 +22,7 @@ namespace fs = std::filesystem;
 // without a global git identity (like CI temp repos). DESIGN.md 12 has
 // no config knob for this; the choice is recorded in the Go DoD report
 // (git.go:30-36).
-constexpr const char* kServiceName = "Lucien";
+constexpr const char* kServiceName  = "Lucien";
 constexpr const char* kServiceEmail = "lucien@localhost";
 
 // The flattened errno reason, the same category as the store's
@@ -36,7 +35,8 @@ StoreError IoFlatten(int err_no) {
 std::string JoinArgs(const std::vector<std::string>& args) {
     std::string out;
     for (std::size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) out += " ";
+        if (i > 0)
+            out += " ";
         out += args[i];
     }
     return out;
@@ -44,8 +44,9 @@ std::string JoinArgs(const std::vector<std::string>& args) {
 
 std::string TrimAscii(std::string s) {
     const char* ws = " \t\n\v\f\r";
-    const auto b = s.find_first_not_of(ws);
-    if (b == std::string::npos) return "";
+    const auto b   = s.find_first_not_of(ws);
+    if (b == std::string::npos)
+        return "";
     const auto e = s.find_last_not_of(ws);
     return s.substr(b, e - b + 1);
 }
@@ -60,22 +61,20 @@ std::string SignalDeathText(int sig) {
 #else
     const char* desc = nullptr;
 #endif
-    std::string name = desc != nullptr ? desc : std::string("signal ") +
-                                               std::to_string(sig);
+    std::string name =
+        desc != nullptr ? desc : std::string("signal ") + std::to_string(sig);
     for (char& c : name) {
-        c = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(c)));
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
-    if (!name.empty() && name.back() == '.') name.pop_back();
+    if (!name.empty() && name.back() == '.')
+        name.pop_back();
     return "signal: " + name;
 }
 
 }  // namespace
 
-Git::Git(std::filesystem::path dir,
-         std::shared_ptr<log::Logger> logger)
-    : dir_(std::move(dir)),
-      log_(logger ? std::move(logger) : log::Default()) {}
+Git::Git(std::filesystem::path dir, std::shared_ptr<log::Logger> logger)
+    : dir_(std::move(dir)), log_(logger ? std::move(logger) : log::Default()) {}
 
 std::expected<void, StoreError> Git::Init() {
     // git.go:43-53: an existing .git (ANY stat success, file or dir)
@@ -90,13 +89,11 @@ std::expected<void, StoreError> Git::Init() {
         return {};
     }
     if (auto r = Run({"init", "-b", "main"}); !r) {
-        log_->Log(log::Level::Error,
-                  "git init failed dir=" + dir_.string() +
-                      " err=" + r.error().message);
+        log_->Log(log::Level::Error, "git init failed dir=" + dir_.string() +
+                                         " err=" + r.error().message);
         return r;
     }
-    log_->Log(log::Level::Info,
-              "notes repo initialized dir=" + dir_.string());
+    log_->Log(log::Level::Info, "notes repo initialized dir=" + dir_.string());
     return {};
 }
 
@@ -111,37 +108,34 @@ std::expected<void, StoreError> Git::CommitPaths(
     if (auto r = Run(add_args); !r) {
         std::string joined;
         for (std::size_t i = 0; i < paths.size(); ++i) {
-            if (i > 0) joined += " ";
+            if (i > 0)
+                joined += " ";
             joined += paths[i];
         }
-        log_->Log(log::Level::Error,
-                  "git add failed dir=" + dir_.string() +
-                      " paths=[" + joined + "]" +
-                      " err=" + r.error().message);
+        log_->Log(log::Level::Error, "git add failed dir=" + dir_.string() +
+                                         " paths=[" + joined + "]" +
+                                         " err=" + r.error().message);
         return r;
     }
-    auto r = Run({"-c", std::string("user.name=") + kServiceName,
-                  "-c", std::string("user.email=") + kServiceEmail,
-                  "commit", "-m", message});
+    auto r = Run({"-c", std::string("user.name=") + kServiceName, "-c",
+                  std::string("user.email=") + kServiceEmail, "commit", "-m",
+                  message});
     if (!r &&
         r.error().message.find("nothing to commit") != std::string::npos) {
         // A no-op commit is NOT an operator event: history is content
         // history (DESIGN.md 10), the skip stays at debug.
-        log_->Log(log::Level::Debug,
-                  "git commit skipped message=" + message);
+        log_->Log(log::Level::Debug, "git commit skipped message=" + message);
         return {};
     }
     if (!r) {
-        log_->Log(log::Level::Error,
-                  "git commit failed dir=" + dir_.string() +
-                      " message=" + message +
-                      " err=" + r.error().message);
+        log_->Log(log::Level::Error, "git commit failed dir=" + dir_.string() +
+                                         " message=" + message +
+                                         " err=" + r.error().message);
     }
     return r;
 }
 
-std::expected<void, StoreError> Git::Run(
-    const std::vector<std::string>& args) {
+std::expected<void, StoreError> Git::Run(const std::vector<std::string>& args) {
     // git.go:78-89: exec "git -C dir args..." with combined output.
     // fork/execvp + pipe; the parent drains the pipe BEFORE waitpid,
     // so a chatty git cannot deadlock the pair.
@@ -158,8 +152,7 @@ std::expected<void, StoreError> Git::Run(
                             const std::string& out) {
         return StoreError{
             StoreErrorKind::Io,
-            "git " + JoinArgs(args) + ": " + err_text + ": " +
-                TrimAscii(out)};
+            "git " + JoinArgs(args) + ": " + err_text + ": " + TrimAscii(out)};
     };
 
     int pipe_fds[2];
@@ -216,20 +209,23 @@ std::expected<void, StoreError> Git::Run(
         const auto nr = ::read(pipe_fds[0], buf, sizeof buf);
         if (nr < 0) {
             const int err = errno;
-            if (err == EINTR) continue;
+            if (err == EINTR)
+                continue;
             ::close(pipe_fds[0]);
             // Reap with EINTR retry as well: a signal landing exactly
             // here must not strand a zombie until process exit.
             int status = 0;
             for (;;) {
                 const auto w = ::waitpid(pid, &status, 0);
-                if (w < 0 && errno == EINTR) continue;
+                if (w < 0 && errno == EINTR)
+                    continue;
                 break;
             }
             // Partial output rides along, as Go's CombinedOutput does.
             return std::unexpected(envelope(IoFlatten(err).message, out));
         }
-        if (nr == 0) break;
+        if (nr == 0)
+            break;
         out.append(buf, static_cast<std::size_t>(nr));
     }
     ::close(pipe_fds[0]);
@@ -237,18 +233,17 @@ std::expected<void, StoreError> Git::Run(
     int status = 0;
     for (;;) {
         const auto w = ::waitpid(pid, &status, 0);
-        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && errno == EINTR)
+            continue;
         break;
     }
 
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-        const auto ms = std::chrono::duration_cast<
-            std::chrono::milliseconds>(std::chrono::steady_clock::now() -
-                                       start)
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
                             .count();
-        log_->Log(log::Level::Debug,
-                  "git command args=" + JoinArgs(args) +
-                      " dur_ms=" + std::to_string(ms));
+        log_->Log(log::Level::Debug, "git command args=" + JoinArgs(args) +
+                                         " dur_ms=" + std::to_string(ms));
         return {};
     }
 

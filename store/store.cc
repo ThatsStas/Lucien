@@ -35,7 +35,8 @@ StoreError IoFlatten(int err_no) {
 // negative regime folds the remainder explicitly.
 Clock::time_point TruncateToSecond(Clock::time_point tp) {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        tp.time_since_epoch()).count();
+                        tp.time_since_epoch())
+                        .count();
     std::int64_t floored;
     if (ns >= 0) {
         floored = ns - ns % 1000000000;
@@ -78,8 +79,8 @@ Clock::time_point TruncateToSecond(Clock::time_point tp) {
             continue;  // raced with another creator: leave it alone
         }
         std::error_code pec;
-        fs::permissions(*it, fs::perms::owner_all,
-                        fs::perm_options::replace, pec);
+        fs::permissions(*it, fs::perms::owner_all, fs::perm_options::replace,
+                        pec);
         if (pec) {
             return std::unexpected(pec.message());
         }
@@ -95,7 +96,7 @@ std::optional<long long> ParseGoAtoi(std::string_view s) {
     if (s.empty()) {
         return std::nullopt;
     }
-    std::size_t i = 0;
+    std::size_t i  = 0;
     const bool neg = s[0] == '-';
     if (s[0] == '+' || s[0] == '-') {
         i = 1;
@@ -105,8 +106,8 @@ std::optional<long long> ParseGoAtoi(std::string_view s) {
     }
     constexpr unsigned long long kPosLimit = 9223372036854775807ULL;
     constexpr unsigned long long kNegLimit = 9223372036854775808ULL;
-    const unsigned long long limit = neg ? kNegLimit : kPosLimit;
-    unsigned long long acc = 0;
+    const unsigned long long limit         = neg ? kNegLimit : kPosLimit;
+    unsigned long long acc                 = 0;
     for (; i < s.size(); ++i) {
         const char c = s[i];
         if (c < '0' || c > '9') {
@@ -122,8 +123,7 @@ std::optional<long long> ParseGoAtoi(std::string_view s) {
     if (neg && acc == kNegLimit) {
         return std::numeric_limits<long long>::min();
     }
-    return neg ? -static_cast<long long>(acc)
-               : static_cast<long long>(acc);
+    return neg ? -static_cast<long long>(acc) : static_cast<long long>(acc);
 }
 
 // store.go:753-761: highest existing entry id plus one; empty -> 1.
@@ -151,9 +151,9 @@ std::optional<StoreError> NoTranscriptionInFlight(const domain::Note& n) {
     if (std::string_view(n.processing.step) == domain::StepTranscribe &&
         (std::string_view(n.processing.status) == domain::StatusPending ||
          std::string_view(n.processing.status) == domain::StatusRunning)) {
-        return StoreError{StoreErrorKind::PendingTranscription,
-                          "entry_edit blocked while transcription pending: " +
-                              n.id};
+        return StoreError{
+            StoreErrorKind::PendingTranscription,
+            "entry_edit blocked while transcription pending: " + n.id};
     }
     return std::nullopt;
 }
@@ -175,15 +175,17 @@ std::string_view TrimAsciiSpace(std::string_view s) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
                c == '\r';
     };
-    while (!s.empty() && is_space(s.front())) s.remove_prefix(1);
-    while (!s.empty() && is_space(s.back())) s.remove_suffix(1);
+    while (!s.empty() && is_space(s.front()))
+        s.remove_prefix(1);
+    while (!s.empty() && is_space(s.back()))
+        s.remove_suffix(1);
     return s;
 }
 
 // The audio extension set (store.go:31), shared by NormExt,
 // SupportedAudioExt and ParseBufferName.
-constexpr std::array<std::string_view, 5> kAudioExts{
-    "m4a", "mp3", "wav", "ogg", "flac"};
+constexpr std::array<std::string_view, 5> kAudioExts{"m4a", "mp3", "wav", "ogg",
+                                                     "flac"};
 
 // store.go:763-769: lower(strip-leading-dot(trim(ext))), then membership
 // in audioExts. The error quotes the NORMALISED ext with Go's %q.
@@ -194,17 +196,18 @@ constexpr std::array<std::string_view, 5> kAudioExts{
 // can differ.
 std::expected<std::string, StoreError> NormExt(std::string_view ext) {
     std::string e(TrimAsciiSpace(ext));
-    if (!e.empty() && e[0] == '.') e.erase(0, 1);
+    if (!e.empty() && e[0] == '.')
+        e.erase(0, 1);
     for (char& c : e) {
-        c = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(c)));
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     for (const auto allowed : kAudioExts) {
-        if (allowed == std::string_view(e)) return e;
+        if (allowed == std::string_view(e))
+            return e;
     }
-    return std::unexpected(StoreError{
-        StoreErrorKind::UnsupportedAudio,
-        "unsupported audio format: " + domain::QuoteGo(e)});
+    return std::unexpected(
+        StoreError{StoreErrorKind::UnsupportedAudio,
+                   "unsupported audio format: " + domain::QuoteGo(e)});
 }
 
 // Go's filepath.Base replica (path.go; probed against go1.27.4):
@@ -247,7 +250,7 @@ struct ParsedBuffer {
 
 std::optional<ParsedBuffer> ParseBufferName(std::string_view id,
                                             std::string_view name) {
-    const std::string base = GoBase(name);
+    const std::string base   = GoBase(name);
     const std::string prefix = std::string(id) + ".";
     if (!base.starts_with(prefix)) {
         return std::nullopt;
@@ -264,8 +267,7 @@ std::optional<ParsedBuffer> ParseBufferName(std::string_view id,
     }
     std::string ext(mid.substr(dot + 1));
     for (char& c : ext) {
-        c = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(c)));
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     for (const auto allowed : kAudioExts) {
         if (allowed == std::string_view(ext)) {
@@ -280,13 +282,14 @@ std::optional<ParsedBuffer> ParseBufferName(std::string_view id,
 bool SupportedAudioExt(std::string_view ext) {
     // store.go:773-775: the NormExt normalization, membership only.
     std::string e(TrimAsciiSpace(ext));
-    if (!e.empty() && e[0] == '.') e.erase(0, 1);
+    if (!e.empty() && e[0] == '.')
+        e.erase(0, 1);
     for (char& c : e) {
-        c = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(c)));
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     for (const auto allowed : kAudioExts) {
-        if (allowed == std::string_view(e)) return true;
+        if (allowed == std::string_view(e))
+            return true;
     }
     return false;
 }
@@ -373,9 +376,7 @@ Clock::time_point Store::Now() {
     return TruncateToSecond(clock_());
 }
 
-Clock::time_point Store::now_locked() {
-    return TruncateToSecond(clock_());
-}
+Clock::time_point Store::now_locked() { return TruncateToSecond(clock_()); }
 
 std::filesystem::path Store::note_path(const std::string& id) const {
     return dir_ / (id + ".json");
@@ -483,7 +484,8 @@ std::string Store::newID() {
     // non-monotonic id from the same OS source.
     const auto ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
-            clock_().time_since_epoch()).count());
+            clock_().time_since_epoch())
+            .count());
     if (auto id = ulid::New(ms, monotonic_); id) {
         return ulid::ToString(*id);
     }
@@ -510,9 +512,9 @@ std::expected<domain::Note, StoreError> Store::Create(
     std::string ext;
     if (req.source_kind == "text") {
         if (TrimAsciiSpace(req.text).empty()) {
-            return std::unexpected(StoreError{
-                StoreErrorKind::Validation,
-                "text note requires non-empty text"});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Validation,
+                           "text note requires non-empty text"});
         }
     } else if (req.source_kind == "audio") {
         if (!req.audio.has_value()) {
@@ -520,33 +522,36 @@ std::expected<domain::Note, StoreError> Store::Create(
                 StoreErrorKind::Validation, "audio note requires audio data"});
         }
         auto normalized = NormExt(req.audio_ext);
-        if (!normalized) return std::unexpected(normalized.error());
+        if (!normalized)
+            return std::unexpected(normalized.error());
         ext = std::move(*normalized);
     }
 
     // Assembly, store.go:138-164.
     const std::string state = req.state.empty() ? "inbox" : req.state;
-    const auto now = now_locked();  // mu_ already held by Create
+    const auto now          = now_locked();  // mu_ already held by Create
     domain::Note n;
-    n.id = newID();
-    n.created = now;
-    n.modified = now;
-    n.state = state;
+    n.id               = newID();
+    n.created          = now;
+    n.modified         = now;
+    n.state            = state;
     n.state_changed_at = now;
-    n.tags = req.tags;  // empty vector emits [] like Go's nil->[] repair
-    n.priority = req.priority;
+    n.tags        = req.tags;  // empty vector emits [] like Go's nil->[] repair
+    n.priority    = req.priority;
     n.source.kind = req.source_kind;
-    n.processing.step = domain::FirstStep(req.source_kind);
+    n.processing.step   = domain::FirstStep(req.source_kind);
     n.processing.status = std::string(domain::StatusPending);
-    if (req.remind_at) n.remind_at = TruncateToSecond(*req.remind_at);
-    if (req.defer_until) n.defer_until = TruncateToSecond(*req.defer_until);
+    if (req.remind_at)
+        n.remind_at = TruncateToSecond(*req.remind_at);
+    if (req.defer_until)
+        n.defer_until = TruncateToSecond(*req.defer_until);
     n.dedup.resaved = {};
     if (req.source_kind == "text") {
         domain::Entry e;
-        e.id = 1;
-        e.ts = now;
-        e.kind = "text";
-        e.text = req.text;
+        e.id      = 1;
+        e.ts      = now;
+        e.kind    = "text";
+        e.text    = req.text;
         n.entries = {e};
     }
     n.dedup.content_hash = ContentHash(n.entries);
@@ -585,8 +590,8 @@ std::expected<domain::Note, StoreError> Store::AppendText(
     // ASCII-trim divergence applies here too (disclosure 3, third call
     // site): exotic-whitespace-only text is accepted here, rejected by Go.
     if (TrimAsciiSpace(text).empty()) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::Validation, "append requires non-empty text"});
+        return std::unexpected(StoreError{StoreErrorKind::Validation,
+                                          "append requires non-empty text"});
     }
     auto loaded = read_locked(id);
     if (!loaded) {
@@ -602,15 +607,15 @@ std::expected<domain::Note, StoreError> Store::AppendText(
     // modified.
     const auto now = now_locked();
     domain::Entry e;
-    e.id = NextEntryID(n.entries);
-    e.ts = now;
+    e.id   = NextEntryID(n.entries);
+    e.ts   = now;
     e.kind = "text";
     e.text = std::string(text);
     n.entries.push_back(std::move(e));
-    n.processing.step = std::string(domain::StepEmbed);
-    n.processing.status = std::string(domain::StatusPending);
+    n.processing.step    = std::string(domain::StepEmbed);
+    n.processing.status  = std::string(domain::StatusPending);
     n.dedup.content_hash = ContentHash(n.entries);
-    n.modified = now;
+    n.modified           = now;
 
     // Defensive dead branch: Read gated on validate, and these mutations
     // only write globally valid values, so validate cannot fail here via
@@ -619,8 +624,7 @@ std::expected<domain::Note, StoreError> Store::AppendText(
         return std::unexpected(
             StoreError{StoreErrorKind::Validation, v.error()});
     }
-    if (auto p =
-            persist(n, {n.id + ".json"}, "append " + n.id, true, true);
+    if (auto p = persist(n, {n.id + ".json"}, "append " + n.id, true, true);
         !p) {
         return std::unexpected(p.error());
     }
@@ -663,9 +667,9 @@ std::expected<domain::Note, StoreError> Store::AppendAudio(
     // validate() checks the GLOBAL step set, not the per-kind chain, so
     // this is valid even for text notes (note.go:168-173; the chains map
     // is advisory, note.go:83-85).
-    n.processing.step = std::string(domain::StepTranscribe);
+    n.processing.step   = std::string(domain::StepTranscribe);
     n.processing.status = std::string(domain::StatusPending);
-    n.modified = now_locked();
+    n.modified          = now_locked();
 
     // Defensive dead branch, as in AppendText (store.go:266-269).
     if (auto v = domain::Validate(n); !v) {
@@ -674,8 +678,8 @@ std::expected<domain::Note, StoreError> Store::AppendAudio(
         return std::unexpected(
             StoreError{StoreErrorKind::Validation, v.error()});
     }
-    if (auto p = persist(n, {n.id + ".json", buf_name}, "append " + n.id,
-                         true, true);
+    if (auto p = persist(n, {n.id + ".json", buf_name}, "append " + n.id, true,
+                         true);
         !p) {
         // THE QUIRK (store.go:270-273): the rollback removes the BUFFER
         // ONLY. The JSON was already written by persist and stays
@@ -713,28 +717,28 @@ std::expected<domain::Note, StoreError> Store::Edit(
         std::string_view(n.processing.step) == domain::StepTranscribe &&
         (std::string_view(n.processing.status) == domain::StatusPending ||
          std::string_view(n.processing.status) == domain::StatusRunning)) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::PendingTranscription,
-            "entry_edit blocked while transcription pending"});
+        return std::unexpected(
+            StoreError{StoreErrorKind::PendingTranscription,
+                       "entry_edit blocked while transcription pending"});
     }
 
     // Baseline for no-op detection (store.go:315; Go ignores the marshal
     // error, our emitter is infallible).
     const std::string orig = SerializeNote(n);
-    bool state_changed = false;
+    bool state_changed     = false;
 
     // State (store.go:317-326): membership gate first, then assign only
     // when the value DIFFERS (same-state patches keep the stamp).
     if (p.state) {
         if (!domain::IsValidState(*p.state)) {
-            return std::unexpected(StoreError{
-                StoreErrorKind::Validation,
-                "invalid state " + domain::QuoteGo(*p.state)});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Validation,
+                           "invalid state " + domain::QuoteGo(*p.state)});
         }
         if (*p.state != n.state) {
-            n.state = *p.state;
+            n.state            = *p.state;
             n.state_changed_at = now_locked();  // clock sample 1 of 2 (Go :323)
-            state_changed = true;
+            state_changed      = true;
         }
     }
 
@@ -755,10 +759,10 @@ std::expected<domain::Note, StoreError> Store::Edit(
     // Priority (store.go:338-343).
     if (p.priority) {
         if (*p.priority < -20 || *p.priority > 19) {
-            return std::unexpected(StoreError{
-                StoreErrorKind::Validation,
-                "priority " + std::to_string(*p.priority) +
-                    " outside -20..19"});
+            return std::unexpected(StoreError{StoreErrorKind::Validation,
+                                              "priority " +
+                                                  std::to_string(*p.priority) +
+                                                  " outside -20..19"});
         }
         n.priority = *p.priority;
     }
@@ -767,14 +771,14 @@ std::expected<domain::Note, StoreError> Store::Edit(
     // "clear to null" from "leave alone"; truncTime(nil) == nil.
     if (p.set_remind_at) {
         n.remind_at = p.remind_at
-                          ? std::optional<Clock::time_point>{
-                                TruncateToSecond(*p.remind_at)}
+                          ? std::optional<Clock::time_point>{TruncateToSecond(
+                                *p.remind_at)}
                           : std::nullopt;
     }
     if (p.set_defer_until) {
         n.defer_until = p.defer_until
-                            ? std::optional<Clock::time_point>{
-                                  TruncateToSecond(*p.defer_until)}
+                            ? std::optional<Clock::time_point>{TruncateToSecond(
+                                  *p.defer_until)}
                             : std::nullopt;
     }
 
@@ -785,15 +789,14 @@ std::expected<domain::Note, StoreError> Store::Edit(
         for (auto& e : n.entries) {
             if (e.id == p.entry_edit->id) {
                 e.text = p.entry_edit->text;
-                found = true;
+                found  = true;
                 break;
             }
         }
         if (!found) {
             return std::unexpected(StoreError{
                 StoreErrorKind::EntryNotFound,
-                "entry id not found: " +
-                    std::to_string(p.entry_edit->id)});
+                "entry id not found: " + std::to_string(p.entry_edit->id)});
         }
         n.dedup.content_hash = ContentHash(n.entries);
     }
@@ -884,8 +887,7 @@ std::expected<void, StoreError> Store::Delete(const std::string& id) {
         }
         if (present && !fs::is_directory(trash)) {
             return std::unexpected(StoreError{
-                StoreErrorKind::Io,
-                std::generic_category().message(ENOTDIR)});
+                StoreErrorKind::Io, std::generic_category().message(ENOTDIR)});
         }
     }
 
@@ -903,7 +905,8 @@ std::expected<void, StoreError> Store::Delete(const std::string& id) {
     }
     for (; it != end; it.increment(ec)) {
         if (ec) {
-            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, ec.message()});
         }
         const auto name = it->path().filename().string();
         // The dir test uses the ENTRY's own type (symlink_status), not
@@ -912,7 +915,8 @@ std::expected<void, StoreError> Store::Delete(const std::string& id) {
         // (same semantics as All()'s enumeration, ruling 6).
         std::error_code pec;
         const auto st = fs::symlink_status(it->path(), pec);
-        if (!pec && fs::is_directory(st)) continue;
+        if (!pec && fs::is_directory(st))
+            continue;
         if (name.starts_with(n->id + ".") && name != n->id + ".json") {
             enumerated.push_back(name);
         }
@@ -932,8 +936,7 @@ std::expected<void, StoreError> Store::Delete(const std::string& id) {
         fs::rename(dir_ / name, trash / name, rec);
         if (rec) {
             return std::unexpected(StoreError{
-                StoreErrorKind::Io,
-                "trash " + name + ": " + rec.message()});
+                StoreErrorKind::Io, "trash " + name + ": " + rec.message()});
         }
         staged.push_back(name);
         staged.push_back(".trash/" + name);
@@ -964,11 +967,11 @@ std::expected<domain::Note, StoreError> Store::Claim(const std::string& id) {
         return std::unexpected(n.error());
     }
     if (n->processing.status != domain::StatusPending) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::StepMismatch,
-            "processing step/status mismatch: claim needs pending, "
-            "status is " +
-                domain::QuoteGo(n->processing.status)});
+        return std::unexpected(
+            StoreError{StoreErrorKind::StepMismatch,
+                       "processing step/status mismatch: claim needs pending, "
+                       "status is " +
+                           domain::QuoteGo(n->processing.status)});
     }
     n->processing.status = std::string(domain::StatusRunning);
     // The claim RIDES ALONG into the next content commit: persist with
@@ -978,8 +981,7 @@ std::expected<domain::Note, StoreError> Store::Claim(const std::string& id) {
         return std::unexpected(pm.error());
     }
     log_->Log(log::Level::Info,
-              "note claimed id=" + n->id +
-                  " step=" + n->processing.step);
+              "note claimed id=" + n->id + " step=" + n->processing.step);
     return *n;
 }
 
@@ -997,18 +999,18 @@ std::expected<domain::Note, StoreError> Store::CompleteStep(
     }
     if (n->processing.step != step ||
         n->processing.status != domain::StatusRunning) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::StepMismatch,
-            "processing step/status mismatch: want " + step +
-                "/running, have " + n->processing.step + "/" +
-                n->processing.status});
+        return std::unexpected(
+            StoreError{StoreErrorKind::StepMismatch,
+                       "processing step/status mismatch: want " + step +
+                           "/running, have " + n->processing.step + "/" +
+                           n->processing.status});
     }
     apply(*n);  // the caller's content changes, under the mutex
     // Advance the chain and RESET the retry bookkeeping: Go replaces
     // the whole Processing (store.go:459), dropping retry_count,
     // next_retry_at and last_error with it.
-    n->processing = domain::Processing{};
-    n->processing.step = domain::NextStep(n->source.kind, step);
+    n->processing        = domain::Processing{};
+    n->processing.step   = domain::NextStep(n->source.kind, step);
     n->processing.status = std::string(domain::StatusPending);
     n->modified = now_locked();  // the single clock sample (store.go:460)
     // Fill in any missing entry stamps (store.go:461-465): the zero
@@ -1027,9 +1029,7 @@ std::expected<domain::Note, StoreError> Store::CompleteStep(
     }
     // Commit WITH wake (store.go:473): the worker is woken for the
     // next pending step. The JSON alone rides the commit.
-    if (auto pm =
-            persist(*n, {n->id + ".json"}, commit_msg, true, true);
-        !pm) {
+    if (auto pm = persist(*n, {n->id + ".json"}, commit_msg, true, true); !pm) {
         return std::unexpected(pm.error());
     }
     return *n;
@@ -1047,11 +1047,11 @@ std::expected<domain::Note, StoreError> Store::FailStep(
     }
     if (n->processing.step != step ||
         n->processing.status != domain::StatusRunning) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::StepMismatch,
-            "processing step/status mismatch: want " + step +
-                "/running, have " + n->processing.step + "/" +
-                n->processing.status});
+        return std::unexpected(
+            StoreError{StoreErrorKind::StepMismatch,
+                       "processing step/status mismatch: want " + step +
+                           "/running, have " + n->processing.step + "/" +
+                           n->processing.status});
     }
     n->processing.retry_count = retry_count;
     // last_error is ENGAGED UNCONDITIONALLY, even for the empty string
@@ -1061,7 +1061,7 @@ std::expected<domain::Note, StoreError> Store::FailStep(
         // truncTime (store.go:495, 777-783): UTC + second-floor; the
         // note goes BACK to PENDING for retry.
         n->processing.next_retry_at = TruncateToSecond(*next_retry);
-        n->processing.status = std::string(domain::StatusPending);
+        n->processing.status        = std::string(domain::StatusPending);
     } else {
         n->processing.next_retry_at.reset();
         n->processing.status = std::string(domain::StatusFailed);
@@ -1076,16 +1076,14 @@ std::expected<domain::Note, StoreError> Store::FailStep(
     }
     if (n->processing.status == domain::StatusPending) {
         log_->Log(log::Level::Info,
-                  "step failed, retry scheduled id=" + n->id +
-                      " step=" + step +
+                  "step failed, retry scheduled id=" + n->id + " step=" + step +
                       " attempt=" + std::to_string(retry_count) +
                       " next_retry_at=" +
                       FormatTimestamp(*n->processing.next_retry_at) +
                       " err=" + *n->processing.last_error);
     } else {
         log_->Log(log::Level::Warn,
-                  "step failed permanently id=" + n->id +
-                      " step=" + step +
+                  "step failed permanently id=" + n->id + " step=" + step +
                       " attempts=" + std::to_string(retry_count) +
                       " err=" + *n->processing.last_error);
     }
@@ -1113,13 +1111,15 @@ std::expected<std::vector<std::string>, StoreError> Store::AudioBuffers(
     }
     for (; it != end; it.increment(ec)) {
         if (ec) {
-            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, ec.message()});
         }
         const std::string name = it->path().filename().string();
         // The dir test uses the entry's own type (ruling 6).
         std::error_code pec;
         const auto st = fs::symlink_status(it->path(), pec);
-        if (!pec && fs::is_directory(st)) continue;
+        if (!pec && fs::is_directory(st))
+            continue;
         if (auto parsed = ParseBufferName(id, name)) {
             found.push_back(Found{name, parsed->num});
         }
@@ -1141,15 +1141,15 @@ std::expected<std::vector<std::byte>, StoreError> Store::ReadBuffer(
     // mirrors "notestore: %q is not an audio buffer of %s".
     if (!ParseBufferName(id, name)) {
         return std::unexpected(StoreError{
-            StoreErrorKind::Validation,
-            "notestore: " + domain::QuoteGo(name) +
-                " is not an audio buffer of " + id});
+            StoreErrorKind::Validation, "notestore: " + domain::QuoteGo(name) +
+                                            " is not an audio buffer of " +
+                                            id});
     }
     // filepath.Base semantics (GoBase): the path join uses the BASENAME
     // only, so directory components in the caller's name can never
     // steer the read outside the notes directory.
     const auto path = dir_ / GoBase(name);
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd    = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return std::unexpected(IoFlatten(errno));
     }
@@ -1159,13 +1159,14 @@ std::expected<std::vector<std::byte>, StoreError> Store::ReadBuffer(
         const auto nr = ::read(fd, buf, sizeof buf);
         if (nr < 0) {
             const int err = errno;
-            if (err == EINTR) continue;
+            if (err == EINTR)
+                continue;
             ::close(fd);
             return std::unexpected(IoFlatten(err));
         }
-        if (nr == 0) break;
-        bytes.insert(bytes.end(),
-                     reinterpret_cast<const std::byte*>(buf),
+        if (nr == 0)
+            break;
+        bytes.insert(bytes.end(), reinterpret_cast<const std::byte*>(buf),
                      reinterpret_cast<const std::byte*>(buf) + nr);
     }
     ::close(fd);
@@ -1180,10 +1181,10 @@ std::expected<void, StoreError> Store::DeleteBuffers(
     // any removal, so a mixed list aborts whole.
     for (const auto& name : names) {
         if (!ParseBufferName(id, name)) {
-            return std::unexpected(StoreError{
-                StoreErrorKind::Validation,
-                "notestore: " + domain::QuoteGo(name) +
-                    " is not an audio buffer of " + id});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Validation,
+                           "notestore: " + domain::QuoteGo(name) +
+                               " is not an audio buffer of " + id});
         }
     }
     // Removal tolerates ENOENT (store.go:591 os.IsNotExist): already-
@@ -1227,9 +1228,8 @@ std::expected<domain::Note, StoreError> Store::ResetToPending(
     if (auto pm = persist(*n, {}, "", false, false); !pm) {
         return std::unexpected(pm.error());
     }
-    log_->Log(log::Level::Info,
-              "note re-armed after boot id=" + n->id +
-                  " step=" + n->processing.step);
+    log_->Log(log::Level::Info, "note re-armed after boot id=" + n->id +
+                                    " step=" + n->processing.step);
     return *n;
 }
 
@@ -1259,13 +1259,12 @@ std::expected<domain::Note, StoreError> Store::RetireFromDiscovery(
         return *n;
     }
     const std::string former = n->processing.step;
-    n->processing.step = std::string(domain::StepNone);
+    n->processing.step       = std::string(domain::StepNone);
     if (auto pm = persist(*n, {}, "", false, false); !pm) {
         return std::unexpected(pm.error());
     }
-    log_->Log(log::Level::Debug,
-              "note retired from discovery id=" + n->id +
-                  " former_step=" + former);
+    log_->Log(log::Level::Debug, "note retired from discovery id=" + n->id +
+                                     " former_step=" + former);
     return *n;
 }
 
@@ -1280,7 +1279,7 @@ std::expected<domain::Note, StoreError> Store::read_locked(
             StoreError{StoreErrorKind::NotFound, "note not found: " + id});
     }
     const auto path = note_path(id);
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd    = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) {
             return std::unexpected(
@@ -1297,31 +1296,33 @@ std::expected<domain::Note, StoreError> Store::read_locked(
             // EINTR retries on the SAME descriptor, like Go's os.ReadFile
             // and the writer's write loop: closing here would strand the
             // retry on a closed (possibly recycled) fd number.
-            if (err == EINTR) continue;
+            if (err == EINTR)
+                continue;
             ::close(fd);
             return std::unexpected(IoFlatten(err));
         }
-        if (nr == 0) break;
+        if (nr == 0)
+            break;
         content.append(buf, static_cast<std::size_t>(nr));
     }
     ::close(fd);
 
     auto note = DeserializeNote(content);
     if (!note) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::Corrupt,
-            "corrupt note file: " + id + ": " + note.error()});
+        return std::unexpected(
+            StoreError{StoreErrorKind::Corrupt,
+                       "corrupt note file: " + id + ": " + note.error()});
     }
     if (note->id != id) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::Corrupt,
-            "corrupt note file: " + id + ": id field is " +
-                domain::QuoteGo(note->id)});
+        return std::unexpected(
+            StoreError{StoreErrorKind::Corrupt, "corrupt note file: " + id +
+                                                    ": id field is " +
+                                                    domain::QuoteGo(note->id)});
     }
     if (auto v = domain::Validate(*note); !v) {
-        return std::unexpected(StoreError{
-            StoreErrorKind::Corrupt, "corrupt note file: " + id + ": " +
-                                         v.error()});
+        return std::unexpected(
+            StoreError{StoreErrorKind::Corrupt,
+                       "corrupt note file: " + id + ": " + v.error()});
     }
     return *note;
 }
@@ -1343,7 +1344,8 @@ std::expected<AllResult, StoreError> Store::All() {
     }
     for (; it != end; it.increment(ec)) {
         if (ec) {
-            return std::unexpected(StoreError{StoreErrorKind::Io, ec.message()});
+            return std::unexpected(
+                StoreError{StoreErrorKind::Io, ec.message()});
         }
         names.push_back(it->path().filename().string());
     }
@@ -1358,8 +1360,10 @@ std::expected<AllResult, StoreError> Store::All() {
         // like the Go tree.
         std::error_code pec;
         const auto st = fs::symlink_status(dir_ / name, pec);
-        if (!pec && fs::is_directory(st)) continue;
-        if (name.starts_with(".") || !name.ends_with(".json")) continue;
+        if (!pec && fs::is_directory(st))
+            continue;
+        if (name.starts_with(".") || !name.ends_with(".json"))
+            continue;
         const std::string id =
             name.substr(0, name.size() - std::string_view(".json").size());
         auto note = read_locked(id);

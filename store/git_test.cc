@@ -9,6 +9,7 @@
 
 #include "store/git.h"
 
+#include <gtest/gtest.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -29,8 +30,6 @@
 #include "log/log.h"
 #include "store/store.h"
 
-#include <gtest/gtest.h>
-
 namespace lucien::store {
 namespace {
 
@@ -45,7 +44,7 @@ constexpr std::int64_t kGitEpochSec = 1769936400;
 // SpyLogger: the logCap counterpart (git_test.go:191-226) — a
 // thread-safe sink capturing (level, message) pairs.
 class SpyLogger final : public log::Logger {
-  public:
+   public:
     void Log(Level level, std::string_view message) override {
         std::lock_guard lock(mu_);
         lines_.emplace_back(level, std::string(message));
@@ -65,7 +64,8 @@ class SpyLogger final : public log::Logger {
         std::lock_guard lock(mu_);
         int n = 0;
         for (const auto& entry : lines_) {
-            if (entry.first == lvl) ++n;
+            if (entry.first == lvl)
+                ++n;
         }
         return n;
     }
@@ -74,7 +74,7 @@ class SpyLogger final : public log::Logger {
         lines_.clear();
     }
 
-  private:
+   private:
     mutable std::mutex mu_;
     std::vector<std::pair<Level, std::string>> lines_;
 };
@@ -94,7 +94,8 @@ std::vector<std::byte> Bytes(std::string_view s) {
 
 std::vector<std::string> SplitLines(const std::string& s) {
     std::vector<std::string> out;
-    if (s.empty()) return out;
+    if (s.empty())
+        return out;
     size_t pos = 0;
     while (true) {
         const auto nl = s.find('\n', pos);
@@ -110,8 +111,9 @@ std::vector<std::string> SplitLines(const std::string& s) {
 
 std::string Trimmed(std::string s) {
     const char* ws = " \t\n\v\f\r";
-    const auto b = s.find_first_not_of(ws);
-    if (b == std::string::npos) return "";
+    const auto b   = s.find_first_not_of(ws);
+    if (b == std::string::npos)
+        return "";
     const auto e = s.find_last_not_of(ws);
     return s.substr(b, e - b + 1);
 }
@@ -120,15 +122,16 @@ std::string Trimmed(std::string s) {
 // a git error. Popover-free: the fixture dirs never carry spaces.
 // (ASSERT macros are banned in non-void functions, so the popen failure
 // is an EXPECT plus a graceful empty return.)
-std::string GitOut(const fs::path& dir,
-                   const std::vector<std::string>& args) {
+std::string GitOut(const fs::path& dir, const std::vector<std::string>& args) {
     std::string cmd = "git -C " + dir.string();
-    for (const auto& a : args) cmd += " " + a;
+    for (const auto& a : args)
+        cmd += " " + a;
     cmd += " 2>&1";
     std::string out;
     FILE* f = ::popen(cmd.c_str(), "r");
     EXPECT_TRUE(f != nullptr) << cmd;
-    if (f == nullptr) return "";
+    if (f == nullptr)
+        return "";
     char buf[4096];
     while (::fgets(buf, sizeof buf, f) != nullptr) {
         out.append(buf);
@@ -144,7 +147,7 @@ std::vector<std::string> Subjects(const fs::path& dir) {
 }
 
 class GitTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-git-" + std::to_string(::getpid()) + "-" +
@@ -163,26 +166,24 @@ class GitTest : public ::testing::Test {
     void Build(bool with_spy = true) {
         now_ = Clock::time_point(std::chrono::seconds(kGitEpochSec));
         if (with_spy) {
-            spy_ = std::make_shared<SpyLogger>();
+            spy_           = std::make_shared<SpyLogger>();
             auto as_logger = std::static_pointer_cast<log::Logger>(spy_);
-            git_ = std::make_shared<Git>(dir_, as_logger);
+            git_           = std::make_shared<Git>(dir_, as_logger);
             store_ = std::make_unique<Store>(dir_, *git_, idx_, as_logger);
         } else {
-            git_ = std::make_shared<Git>(dir_, nullptr);
+            git_   = std::make_shared<Git>(dir_, nullptr);
             store_ = std::make_unique<Store>(dir_, *git_, idx_, nullptr);
         }
         store_->SetClock([this] { return now_; });
         EXPECT_TRUE(store_->Init().has_value());
     }
 
-    void Advance(long long secs) {
-        now_ += std::chrono::seconds(secs);
-    }
+    void Advance(long long secs) { now_ += std::chrono::seconds(secs); }
 
     CreateRequest TextReq(std::string text) {
         CreateRequest req;
         req.source_kind = "text";
-        req.text = std::move(text);
+        req.text        = std::move(text);
         return req;
     }
 
@@ -193,7 +194,7 @@ class GitTest : public ::testing::Test {
     std::unique_ptr<Store> store_;
     Clock::time_point now_{};
 
-  private:
+   private:
     static inline std::size_t next_tag_ = 0;
 };
 
@@ -208,8 +209,7 @@ TEST_F(GitTest, InitCreatesRepoOnMainAndReinitKeepsHistory) {
     RecordingIndex idx2;
     Store s2(dir_, git2, idx2, nullptr);
     EXPECT_TRUE(s2.Init().has_value());
-    EXPECT_EQ(Subjects(dir_),
-              (std::vector<std::string>{"add note " + n->id}));
+    EXPECT_EQ(Subjects(dir_), (std::vector<std::string>{"add note " + n->id}));
 }
 
 TEST_F(GitTest, CommitPerMutationAndLogGrep) {
@@ -220,8 +220,8 @@ TEST_F(GitTest, CommitPerMutationAndLogGrep) {
     const auto n2 = store_->Create(TextReq("second note"));
     ASSERT_TRUE(n2.has_value()) << (n2 ? "" : n2.error().message);
 
-    const std::vector<std::string> want{
-        "add note " + n2->id, "add note " + n1->id};
+    const std::vector<std::string> want{"add note " + n2->id,
+                                        "add note " + n1->id};
     EXPECT_EQ(Subjects(dir_), want);
 
     // DESIGN 10: git log --grep <id> reconstructs one note's life.
@@ -236,8 +236,8 @@ TEST_F(GitTest, CommitPerMutationAndLogGrep) {
 
     const std::string grep =
         GitOut(dir_, {"log", "--format=%s", "--grep", n1->id});
-    const std::string want_n1 = "state " + n1->id + " todo\nappend " +
-                                n1->id + "\nadd note " + n1->id;
+    const std::string want_n1 =
+        "state " + n1->id + " todo\nappend " + n1->id + "\nadd note " + n1->id;
     EXPECT_EQ(grep, want_n1);
 }
 
@@ -245,9 +245,9 @@ TEST_F(GitTest, ClaimAndFailureProduceNoCommitsContentCommitsDo) {
     Build();
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("A");
-    req.audio_ext = "m4a";
-    const auto n = store_->Create(req);
+    req.audio       = Bytes("A");
+    req.audio_ext   = "m4a";
+    const auto n    = store_->Create(req);
     ASSERT_TRUE(n.has_value()) << (n ? "" : n.error().message);
     const auto before = Subjects(dir_);
 
@@ -258,11 +258,10 @@ TEST_F(GitTest, ClaimAndFailureProduceNoCommitsContentCommitsDo) {
 
     // Retry bookkeeping likewise stays out of history (DESIGN 10).
     Advance(60);
-    const auto failed = store_->FailStep(
-        n->id, "transcribe", 1,
-        now_ + std::chrono::minutes(1), "endpoint down");
-    ASSERT_TRUE(failed.has_value())
-        << (failed ? "" : failed.error().message);
+    const auto failed =
+        store_->FailStep(n->id, "transcribe", 1, now_ + std::chrono::minutes(1),
+                         "endpoint down");
+    ASSERT_TRUE(failed.has_value()) << (failed ? "" : failed.error().message);
     EXPECT_EQ(Subjects(dir_), before);
 
     // The content mutation commits, and the claim plus bookkeeping ride
@@ -271,12 +270,10 @@ TEST_F(GitTest, ClaimAndFailureProduceNoCommitsContentCommitsDo) {
     const auto done = store_->CompleteStep(
         n->id, "transcribe",
         [](Note& nn) {
-            nn.entries.push_back(
-                domain::Entry{1, {}, "transcript", "hello"});
+            nn.entries.push_back(domain::Entry{1, {}, "transcript", "hello"});
         },
         "transcribe " + n->id);
-    ASSERT_TRUE(done.has_value())
-        << (done ? "" : done.error().message);
+    ASSERT_TRUE(done.has_value()) << (done ? "" : done.error().message);
     const auto subs = Subjects(dir_);
     ASSERT_FALSE(subs.empty());
     EXPECT_EQ(subs[0], "transcribe " + n->id);
@@ -290,12 +287,12 @@ TEST_F(GitTest, DeleteStagesBothSidesOfMove) {
     EXPECT_TRUE(store_->Delete(n->id).has_value());
 
     const std::string files = GitOut(dir_, {"ls-files"});
-    EXPECT_NE(files.find(".trash/" + n->id + ".json"),
-              std::string::npos)
-        << "trash copy not tracked:\n" << files;
+    EXPECT_NE(files.find(".trash/" + n->id + ".json"), std::string::npos)
+        << "trash copy not tracked:\n"
+        << files;
     for (const auto& line : SplitLines(files)) {
-        EXPECT_NE(line, n->id + ".json")
-            << "original still tracked:\n" << files;
+        EXPECT_NE(line, n->id + ".json") << "original still tracked:\n"
+                                         << files;
     }
     EXPECT_EQ(GitOut(dir_, {"status", "--porcelain"}), "");
 }
@@ -415,8 +412,7 @@ TEST_F(GitTest, StoreLogLinesMirrorTheGoOriginals) {
     auto committed = spy->Containing("note committed");
     ASSERT_EQ(committed.size(), 1u);
     EXPECT_EQ(committed[0].first, Level::Info);
-    EXPECT_NE(committed[0].second.find("id=" + n->id),
-              std::string::npos);
+    EXPECT_NE(committed[0].second.find("id=" + n->id), std::string::npos);
     EXPECT_NE(committed[0].second.find("commit=add note " + n->id),
               std::string::npos);
 
@@ -446,19 +442,15 @@ TEST_F(GitTest, StoreLogLinesMirrorTheGoOriginals) {
     // FailStep with a retry time: Info "step failed, retry scheduled"
     // (store.go:506-507), attempt/next_retry_at/err all present.
     spy->Clear();
-    const auto sched = s.FailStep(n->id, "tag", 2,
-                                  now_ + std::chrono::minutes(5),
-                                  "endpoint down");
-    ASSERT_TRUE(sched.has_value())
-        << (sched ? "" : sched.error().message);
+    const auto sched = s.FailStep(
+        n->id, "tag", 2, now_ + std::chrono::minutes(5), "endpoint down");
+    ASSERT_TRUE(sched.has_value()) << (sched ? "" : sched.error().message);
     auto scheduled = spy->Containing("step failed, retry scheduled");
     ASSERT_EQ(scheduled.size(), 1u);
     EXPECT_EQ(scheduled[0].first, Level::Info);
     EXPECT_NE(scheduled[0].second.find("attempt=2"), std::string::npos);
-    EXPECT_NE(scheduled[0].second.find("next_retry_at="),
-              std::string::npos);
-    EXPECT_NE(scheduled[0].second.find("err=endpoint down"),
-              std::string::npos);
+    EXPECT_NE(scheduled[0].second.find("next_retry_at="), std::string::npos);
+    EXPECT_NE(scheduled[0].second.find("err=endpoint down"), std::string::npos);
 
     // FailStep permanent: Warn "step failed permanently" (store.go:
     // 509-510) — note Go's attribute RENAMES attempt to attempts.

@@ -76,11 +76,11 @@ struct RecordedRequest {
 // the whisper surface, records every transcription request, and can
 // switch behavior at runtime (SetMode) and append NDJSON records.
 class StubWhisper {
-  public:
+   public:
     explicit StubWhisper(std::string transcript = "stub transcript");
     ~StubWhisper();
 
-    StubWhisper(const StubWhisper&) = delete;
+    StubWhisper(const StubWhisper&)            = delete;
     StubWhisper& operator=(const StubWhisper&) = delete;
 
     // Launches the listener thread on 127.0.0.1 (port 0 = ephemeral).
@@ -107,9 +107,8 @@ class StubWhisper {
     // NDJSON line (the Go stub's --record counterpart).
     void SetRecordFile(std::string path);
 
-  private:
-    void HandleTranscribe(const httplib::Request& req,
-                          httplib::Response& res);
+   private:
+    void HandleTranscribe(const httplib::Request& req, httplib::Response& res);
     void Record(const RecordedRequest& rec);
 
     std::string transcript_;

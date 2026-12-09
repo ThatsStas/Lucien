@@ -48,14 +48,14 @@ namespace lucien::api {
 // Server bundles the dependencies the handlers need and builds the
 // router (server.go:33-53).
 class Server {
-  public:
+   public:
     // logger nullptr -> log::Default() (server.go:43-45's nil ->
     // slog.Default()).
     Server(store::Store& s, index::Index& idx, const config::Config& cfg,
            std::shared_ptr<log::Logger> logger = nullptr);
     ~Server();
 
-    Server(const Server&) = delete;
+    Server(const Server&)            = delete;
     Server& operator=(const Server&) = delete;
 
     // Builds the httplib server with the route table, the auth gate
@@ -65,7 +65,7 @@ class Server {
     // The returned server must not outlive this Server.
     std::unique_ptr<httplib::Server> BuildRouter() const;
 
-  private:
+   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

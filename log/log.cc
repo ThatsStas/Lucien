@@ -7,7 +7,7 @@ namespace lucien::log {
 namespace {
 
 class SpdlogAdapter final : public Logger {
-  public:
+   public:
     explicit SpdlogAdapter(std::shared_ptr<spdlog::logger> lg)
         : lg_(std::move(lg)) {}
 
@@ -30,7 +30,7 @@ class SpdlogAdapter final : public Logger {
         }
     }
 
-  private:
+   private:
     std::shared_ptr<spdlog::logger> lg_;
 };
 
@@ -39,8 +39,7 @@ class SpdlogAdapter final : public Logger {
 std::shared_ptr<Logger> Default() {
     static const std::shared_ptr<Logger> kDefault = [] {
         auto sink = std::make_shared<spdlog::sinks::stderr_sink_mt>();
-        auto lg = std::make_shared<spdlog::logger>("lucien",
-                                                  std::move(sink));
+        auto lg   = std::make_shared<spdlog::logger>("lucien", std::move(sink));
         lg->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
         lg->set_level(spdlog::level::info);  // slog.Default()'s threshold
         return std::static_pointer_cast<Logger>(
@@ -51,7 +50,7 @@ std::shared_ptr<Logger> Default() {
 
 std::shared_ptr<Logger> Stderr(Level min_level) {
     auto sink = std::make_shared<spdlog::sinks::stderr_sink_mt>();
-    auto lg = std::make_shared<spdlog::logger>("lucien", std::move(sink));
+    auto lg   = std::make_shared<spdlog::logger>("lucien", std::move(sink));
     lg->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
     switch (min_level) {
         case Level::Debug:

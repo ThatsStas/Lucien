@@ -20,8 +20,8 @@ namespace lucien::log {
 enum class Level { Debug, Info, Warn, Error };
 
 class Logger {
-  public:
-    virtual ~Logger() = default;
+   public:
+    virtual ~Logger()                                       = default;
     virtual void Log(Level level, std::string_view message) = 0;
 };
 

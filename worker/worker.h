@@ -57,13 +57,12 @@ struct StepOutcome {
 using StepFunc = std::function<StepOutcome(const domain::Note& n)>;
 
 class Worker {
-  public:
-    Worker(store::Store& store, index::Index& idx,
-           const config::Config& cfg,
+   public:
+    Worker(store::Store& store, index::Index& idx, const config::Config& cfg,
            std::shared_ptr<log::Logger> logger = nullptr);
     ~Worker();
 
-    Worker(const Worker&) = delete;
+    Worker(const Worker&)            = delete;
     Worker& operator=(const Worker&) = delete;
 
     // Adds or replaces a step pipeline (DESIGN.md 4 extensibility: a new
@@ -94,7 +93,7 @@ class Worker {
     // runner. Public for the unit test.
     std::chrono::seconds BackoffSeconds(int retry_count) const;
 
-  private:
+   private:
     void LoopMain();
     void RunStep(const domain::Note& n, const StepFunc& step);
     StepOutcome StepTranscribe(const domain::Note& n);
@@ -108,7 +107,7 @@ class Worker {
     mutable std::mutex mu_;
     std::map<std::string, StepFunc> steps_;
     std::condition_variable cv_;
-    bool wake_pending_ = false;  // the buffered-(1) channel's counterpart
+    bool wake_pending_   = false;  // the buffered-(1) channel's counterpart
     bool stop_requested_ = false;
 
     std::thread loop_thread_;

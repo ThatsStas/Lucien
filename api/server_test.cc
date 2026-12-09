@@ -15,6 +15,8 @@
 
 #include "api/server.h"
 
+#include <gtest/gtest.h>
+#include <httplib.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -27,6 +29,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -34,17 +37,12 @@
 #include <utility>
 #include <vector>
 
-#include <httplib.h>
-#include <nlohmann/json.hpp>
-
 #include "config/config.h"
 #include "index/index.h"
 #include "log/log.h"
 #include "store/codec.h"
 #include "store/store.h"
 #include "third_party/sha256/sha256.h"
-
-#include <gtest/gtest.h>
 
 namespace lucien::api {
 namespace {
@@ -64,7 +62,7 @@ std::string TokenHash() {
 // options; the level is atomic so the fast-path filter races nothing,
 // and the captured lines are mutex-guarded.
 class CaptureLogger : public log::Logger {
-  public:
+   public:
     explicit CaptureLogger(log::Level min_level) : min_level_(min_level) {}
 
     void Log(log::Level level, std::string_view message) override {
@@ -94,8 +92,8 @@ class CaptureLogger : public log::Logger {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
         for (const auto& [level, message] : lines_) {
-            const std::string line = std::string(LevelName(level)) + " " +
-                                     message;
+            const std::string line =
+                std::string(LevelName(level)) + " " + message;
             if (line.find(substr) != std::string::npos) {
                 out.push_back(line);
             }
@@ -108,7 +106,7 @@ class CaptureLogger : public log::Logger {
         lines_.clear();
     }
 
-  private:
+   private:
     static const char* LevelName(log::Level level) {
         switch (level) {
             case log::Level::Debug:
@@ -134,7 +132,7 @@ struct Resp {
 };
 
 class ApiTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-api-" + std::to_string(::getpid()) + "-" +
@@ -142,18 +140,18 @@ class ApiTest : public ::testing::Test {
         fs::create_directories(dir_);
         auto idx = index::Index::Open(dir_ / "index.sqlite");
         ASSERT_TRUE(idx.has_value()) << (idx ? "" : idx.error().message);
-        idx_ = std::move(*idx);
+        idx_   = std::move(*idx);
         store_ = std::make_unique<store::Store>(dir_, vcs_, *idx_);
         ASSERT_TRUE(store_->Init().has_value());
 
         config::Config cfg;
-        cfg.clients = {config::Client{"phone", TokenHash()}};
+        cfg.clients       = {config::Client{"phone", TokenHash()}};
         cfg.max_upload_mb = 5;
 
         logger_ = std::make_shared<CaptureLogger>(log::Level::Info);
         server_ = std::make_unique<Server>(*store_, *idx_, cfg, logger_);
         router_ = server_->BuildRouter();
-        port_ = router_->bind_to_any_port("127.0.0.1");
+        port_   = router_->bind_to_any_port("127.0.0.1");
         ASSERT_GT(port_, 0);
         serve_thread_ = std::thread([this] { router_->listen_after_bind(); });
         router_->wait_until_ready();
@@ -178,8 +176,8 @@ class ApiTest : public ::testing::Test {
     Resp Req(const std::string& method, const std::string& path,
              const std::string& body = "", const std::string& ctype = "",
              const std::string& authorization = "", int port_override = 0) {
-        httplib::Client cli("127.0.0.1", port_override > 0 ? port_override
-                                                           : port_);
+        httplib::Client cli("127.0.0.1",
+                            port_override > 0 ? port_override : port_);
         httplib::Headers headers;
         if (!ctype.empty()) {
             headers.emplace("Content-Type", ctype);
@@ -224,10 +222,10 @@ class ApiTest : public ::testing::Test {
         // promote a partial designated initializer to an error.
         store::CreateRequest req;
         req.source_kind = "text";
-        req.text = std::move(text);
-        req.tags = std::move(tags);
-        req.state = std::move(state);
-        auto created = store_->Create(req);
+        req.text        = std::move(text);
+        req.tags        = std::move(tags);
+        req.state       = std::move(state);
+        auto created    = store_->Create(req);
         EXPECT_TRUE(created.has_value())
             << (created ? "" : created.error().message);
         return created ? created->id : std::string();
@@ -278,10 +276,10 @@ TEST_F(ApiTest, AuthRejectionsWarnWithReason) {
         EXPECT_NE(out.find("WARN auth rejected"), std::string::npos)
             << tc.name << ": expected WARN auth rejected line, got:\n"
             << out;
-        for (const std::string& want : {std::string("reason=") + tc.reason,
-                                        std::string("method=GET"),
-                                        std::string("path=/v1/notes"),
-                                        std::string("remote=127.0.0.1:")}) {
+        for (const std::string& want :
+             {std::string("reason=") + tc.reason, std::string("method=GET"),
+              std::string("path=/v1/notes"),
+              std::string("remote=127.0.0.1:")}) {
             EXPECT_NE(out.find(want), std::string::npos)
                 << tc.name << ": auth line missing " << want << ":\n"
                 << out;
@@ -289,7 +287,8 @@ TEST_F(ApiTest, AuthRejectionsWarnWithReason) {
         // The request carried ?state=inbox: the query must never reach
         // the log (path fields exclude it).
         EXPECT_EQ(out.find("?state=inbox"), std::string::npos)
-            << tc.name << ": log leaked the query string:\n" << out;
+            << tc.name << ": log leaked the query string:\n"
+            << out;
         // Security: the presented credential (right or wrong) and the
         // stored hash must never hit the log.
         EXPECT_EQ(out.find(kToken), std::string::npos)
@@ -308,8 +307,7 @@ TEST_F(ApiTest, AuthAcceptedNamesClientAtDebug) {
     EXPECT_EQ(r.status, 200) << r.body;
     auto lines = logger_->LinesContaining("auth accepted");
     ASSERT_EQ(lines.size(), 1u) << logger_->Dump();
-    EXPECT_NE(lines[0].find("client=phone"), std::string::npos)
-        << lines[0];
+    EXPECT_NE(lines[0].find("client=phone"), std::string::npos) << lines[0];
     EXPECT_NE(lines[0].find("remote=127.0.0.1:"), std::string::npos)
         << lines[0];
 }
@@ -321,15 +319,15 @@ TEST_F(ApiTest, AuthAcceptedNamesClientAtDebug) {
 // 4.2-4.5.
 TEST_F(ApiTest, AccessLogCoversEveryOutcome) {
     logger_->SetMinLevel(log::Level::Debug);
-    Req("GET", "/v1/health");                          // 200 public
-    Req("GET", "/v1/zzz?q=1", "", "", Authed());       // 404 unknown route
-    Req("GET", "/v1/notes");                           // 401
-    Req("GET", "/zzz");                                // 404 catch-all
+    Req("GET", "/v1/health");                     // 200 public
+    Req("GET", "/v1/zzz?q=1", "", "", Authed());  // 404 unknown route
+    Req("GET", "/v1/notes");                      // 401
+    Req("GET", "/zzz");                           // 404 catch-all
     // Over the library's default 256-char regex-route cap: the port's
     // define override keeps the catch-all matching, so the bounce still
     // wears the envelope and earns an access line.
     const std::string long_path = "/" + std::string(300, 'x');
-    auto long_r = Req("GET", long_path);               // 404 catch-all
+    auto long_r                 = Req("GET", long_path);  // 404 catch-all
     EXPECT_EQ(long_r.status, 404) << long_r.body;
     EXPECT_EQ(long_r.body, "{\"error\":\"not found\"}\n");
     auto access = logger_->LinesContaining("http request");
@@ -345,15 +343,13 @@ TEST_F(ApiTest, AccessLogCoversEveryOutcome) {
         joined += l;
         joined += "\n";
     }
-    EXPECT_NE(joined.find("reason=unauthorized"), std::string::npos)
-        << joined;
-    EXPECT_NE(joined.find("reason=not found"), std::string::npos)
-        << joined;
+    EXPECT_NE(joined.find("reason=unauthorized"), std::string::npos) << joined;
+    EXPECT_NE(joined.find("reason=not found"), std::string::npos) << joined;
     // The /v1/zzz request carried ?q=1: the query must never reach the
     // log (path fields exclude it).
     EXPECT_EQ(joined.find("q=1"), std::string::npos) << joined;
     bool health_seen = false;
-    bool zzz_seen = false;
+    bool zzz_seen    = false;
     for (const auto& l : access) {
         if (l.find("path=/v1/health") != std::string::npos &&
             l.find("status=200") != std::string::npos) {
@@ -389,8 +385,7 @@ TEST_F(ApiTest, EncodedControlCharactersRouteAndLog) {
     EXPECT_EQ(r.content_type, "application/json");
     auto access = logger_->LinesContaining("http request");
     ASSERT_EQ(access.size(), 1u) << logger_->Dump();
-    EXPECT_NE(access[0].find("status=404"), std::string::npos)
-        << access[0];
+    EXPECT_NE(access[0].find("status=404"), std::string::npos) << access[0];
     EXPECT_NE(access[0].find("reason=not found"), std::string::npos)
         << access[0];
     // LOG-FORGING GUARD: the decoded LF is percent-encoded in the
@@ -438,7 +433,8 @@ TEST_F(ApiTest, AccessLogHiddenAtDefaultLevel) {
         << logger_->Dump();
 }
 
-// --- slice 4.2: the read routes -----------------------------------------------
+// --- slice 4.2: the read routes
+// -----------------------------------------------
 
 // Parses a list body's "total"; -1 when absent, unparseable or not a
 // number (the probes assert the full shape separately). Hardened so a
@@ -457,7 +453,8 @@ int ListTotal(const std::string& body) {
 // (index.go:221-229).
 TEST_F(ApiTest, ListHappyPathAndEnvelope) {
     const auto a = CreateNote("buy milk");
-    const auto b = CreateNote("fix kernel panic", {domain::Tag{"work", "agent"}});
+    const auto b =
+        CreateNote("fix kernel panic", {domain::Tag{"work", "agent"}});
     auto r = Req("GET", "/v1/notes", "", "", Authed());
     // FATAL status guard: a wrong-status body must never reach the dig
     // below (nlohmann's operator[] and .get<> abort or throw on missing
@@ -479,21 +476,16 @@ TEST_F(ApiTest, ListHappyPathAndEnvelope) {
         << r.body;
     EXPECT_EQ(obj["total"].get<int>(), 2);
     EXPECT_EQ(obj["notes"].size(), 2u);
-    const std::vector<std::string> want_keys = {"id",
-                                                "state",
-                                                "tags",
-                                                "priority",
-                                                "created",
-                                                "modified",
-                                                "source",
-                                                "processing",
-                                                "snippet"};
+    const std::vector<std::string> want_keys = {
+        "id",       "state",  "tags",       "priority", "created",
+        "modified", "source", "processing", "snippet"};
     std::vector<std::string> got_keys;
     for (const auto& [k, v] : obj["notes"][0].items()) {
         got_keys.push_back(k);
     }
     EXPECT_EQ(got_keys, want_keys);
-    ASSERT_TRUE(obj["notes"][0].contains("id") && obj["notes"][1].contains("id"))
+    ASSERT_TRUE(obj["notes"][0].contains("id") &&
+                obj["notes"][1].contains("id"))
         << r.body;
     // Newest first: the index sorts ORDER BY modified DESC, id DESC
     // (index.cc:769, the order the differential gate pins), and the
@@ -530,7 +522,7 @@ TEST_F(ApiTest, ListFiltersMatchGoSystemSuite) {
     EXPECT_EQ(total_of("q=milk"), 1);
     EXPECT_EQ(total_of("q=buy"), 2);
     EXPECT_EQ(total_of("tag=work"), 1);
-    EXPECT_EQ(total_of("tag=groceries&state=todo"), 0);  // AND-combined
+    EXPECT_EQ(total_of("tag=groceries&state=todo"), 0);   // AND-combined
     EXPECT_EQ(total_of("state=todo&state=archived"), 1);  // repeated OR
     EXPECT_EQ(total_of("processing_status=pending"), 3);
 
@@ -540,7 +532,8 @@ TEST_F(ApiTest, ListFiltersMatchGoSystemSuite) {
     const auto todo_obj =
         nlohmann::ordered_json::parse(todo.body, nullptr, false);
     ASSERT_FALSE(todo_obj.is_discarded()) << todo.body;
-    ASSERT_TRUE(todo_obj.contains("total") && todo_obj["total"].is_number_integer())
+    ASSERT_TRUE(todo_obj.contains("total") &&
+                todo_obj["total"].is_number_integer())
         << todo.body;
     ASSERT_TRUE(todo_obj.contains("notes") && todo_obj["notes"].is_array())
         << todo.body;
@@ -593,7 +586,8 @@ TEST_F(ApiTest, ListBadParamsAnswer400WithReason) {
         {"min_age=200000000000000d",
          "{\"error\":\"invalid min_age 200000000000000d\"}\n"},
         {"max_age=x", "{\"error\":\"invalid max_age x\"}\n"},
-        {"modified_since=noon", "{\"error\":\"invalid modified_since noon\"}\n"},
+        {"modified_since=noon",
+         "{\"error\":\"invalid modified_since noon\"}\n"},
         {"processing_status=bogus",
          "{\"error\":\"invalid processing_status bogus\"}\n"},
         {"remind_due=yes", "{\"error\":\"invalid remind_due\"}\n"},
@@ -611,9 +605,8 @@ TEST_F(ApiTest, ListBadParamsAnswer400WithReason) {
 // day suffixes and Go durations pass, the day path rejects negatives
 // while ParseDuration tolerates them, booleans admit true/false only.
 TEST_F(ApiTest, AgeAndBoolParsingEdges) {
-    for (const char* q :
-         {"min_age=7d", "max_age=36h", "min_age=45m", "min_age=-1h",
-          "min_age=0s"}) {
+    for (const char* q : {"min_age=7d", "max_age=36h", "min_age=45m",
+                          "min_age=-1h", "min_age=0s"}) {
         auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
         EXPECT_EQ(r.status, 200) << q << ": " << r.body;
     }
@@ -638,16 +631,15 @@ TEST_F(ApiTest, AgeAndBoolParsingEdges) {
 // deterministic.
 TEST_F(ApiTest, NearCeilingDurationsAndAgeWindow) {
     // Near-int64-ceiling nanosecond durations: legal, 200 + empty list.
-    for (const char* q : {"min_age=9223372036854775807ns",
-                          "min_age=9223372036854775296ns"}) {
+    for (const char* q :
+         {"min_age=9223372036854775807ns", "min_age=9223372036854775296ns"}) {
         auto r = Req("GET", std::string("/v1/notes?") + q, "", "", Authed());
         ASSERT_EQ(r.status, 200) << q << ": " << r.body;
         const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
         ASSERT_FALSE(obj.is_discarded()) << r.body;
         ASSERT_TRUE(obj.contains("total") && obj["total"].is_number_integer())
             << r.body;
-        ASSERT_TRUE(obj.contains("notes") && obj["notes"].is_array())
-            << r.body;
+        ASSERT_TRUE(obj.contains("notes") && obj["notes"].is_array()) << r.body;
         EXPECT_EQ(obj["total"].get<int>(), 0) << q << ": " << r.body;
         EXPECT_EQ(obj["notes"].size(), 0u) << q << ": " << r.body;
     }
@@ -668,15 +660,14 @@ TEST_F(ApiTest, NearCeilingDurationsAndAgeWindow) {
         // "YYYY-MM-DDTHH:MM:SSZ" -> epoch seconds via the days-from-
         // civil algorithm (no libc timegm: the build pins ISO -std=c++23).
         int y = 0, mo = 0, d = 0, hh = 0, mi = 0, ss = 0;
-        ASSERT_EQ(std::sscanf(stamp.c_str(), "%d-%d-%dT%d:%d:%dZ", &y, &mo,
-                              &d, &hh, &mi, &ss),
+        ASSERT_EQ(std::sscanf(stamp.c_str(), "%d-%d-%dT%d:%d:%dZ", &y, &mo, &d,
+                              &hh, &mi, &ss),
                   6)
             << stamp;
-        const long long yy = y - (mo <= 2 ? 1 : 0);
+        const long long yy  = y - (mo <= 2 ? 1 : 0);
         const long long era = (yy >= 0 ? yy : yy - 399) / 400;
         const long long yoe = yy - era * 400;
-        const long long doy =
-            (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        const long long doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
         const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         c_epoch = (era * 146097LL + doe - 719468) * 86400LL + hh * 3600LL +
                   mi * 60LL + ss;
@@ -731,7 +722,7 @@ TEST_F(ApiTest, TagsEndpointPort) {
 // on a fresh note, and 404 for an unknown id.
 TEST_F(ApiTest, GetNoteRoundTripAndMisses) {
     const auto id = CreateNote("the whole truth");
-    auto r = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    auto r        = Req("GET", "/v1/notes/" + id, "", "", Authed());
     // FATAL status guard: a wrong-status body must never reach the dig.
     ASSERT_EQ(r.status, 200) << r.body;
     EXPECT_EQ(r.content_type, "application/json");
@@ -746,8 +737,7 @@ TEST_F(ApiTest, GetNoteRoundTripAndMisses) {
         << r.body;
     ASSERT_TRUE(obj.contains("modified") && obj["modified"].is_string())
         << r.body;
-    ASSERT_TRUE(obj.contains("entries") && obj["entries"].is_array())
-        << r.body;
+    ASSERT_TRUE(obj.contains("entries") && obj["entries"].is_array()) << r.body;
     ASSERT_TRUE(obj.contains("dedup") && obj["dedup"].is_object() &&
                 obj["dedup"].contains("content_hash") &&
                 obj["dedup"]["content_hash"].is_string())
@@ -763,9 +753,8 @@ TEST_F(ApiTest, GetNoteRoundTripAndMisses) {
     EXPECT_EQ(obj["created"].get<std::string>(),
               obj["modified"].get<std::string>());
     EXPECT_EQ(obj["entries"].size(), 1u);
-    EXPECT_TRUE(obj["dedup"]["content_hash"]
-                    .get<std::string>()
-                    .starts_with("sha256:"));
+    EXPECT_TRUE(
+        obj["dedup"]["content_hash"].get<std::string>().starts_with("sha256:"));
     EXPECT_EQ(obj["state"].get<std::string>(), "inbox");
     EXPECT_EQ(obj["source"]["kind"].get<std::string>(), "text");
     EXPECT_EQ(obj["processing"]["status"].get<std::string>(), "pending");
@@ -795,9 +784,8 @@ TEST_F(ApiTest, TraversalIdCannotEscapeNotesDir) {
         }
     } guard{canary_path};
 
-    for (const std::string& target :
-         std::vector<std::string>{"..%2F" + stem, "%2e%2e%2Fsecret",
-                                  "..%2F..%2Fetc%2Fpasswd"}) {
+    for (const std::string& target : std::vector<std::string>{
+             "..%2F" + stem, "%2e%2e%2Fsecret", "..%2F..%2Fetc%2Fpasswd"}) {
         auto r = Req("GET", "/v1/notes/" + target, "", "", Authed());
         EXPECT_EQ(r.status, 404) << target << ": " << r.body;
         EXPECT_EQ(r.body.find("CANARY"), std::string::npos) << target;
@@ -816,10 +804,16 @@ TEST_F(ApiTest, EscapingContractOnWireBytes) {
     // boundary: C++ hex escapes greedily consume following hex digits,
     // so "\x08e" would misparse as 0x8E and "\xa8b" as an out-of-range
     // value.
-    CreateNote("escaping probe",
-               {domain::Tag{"kern\x08" "el\x0c" "pan\x01i<c>&x", "human"},
-                domain::Tag{"a\xe2\x80\xa8" "b", "human"},
-                domain::Tag{"del\x7f" "raw", "human"}});
+    CreateNote("escaping probe", {domain::Tag{"kern\x08"
+                                              "el\x0c"
+                                              "pan\x01i<c>&x",
+                                              "human"},
+                                  domain::Tag{"a\xe2\x80\xa8"
+                                              "b",
+                                              "human"},
+                                  domain::Tag{"del\x7f"
+                                              "raw",
+                                              "human"}});
     auto r = Req("GET", "/v1/notes", "", "", Authed());
     ASSERT_EQ(r.status, 200) << r.body;
     // Control shortcuts + C0 -> \u00XX, HTML set raw.
@@ -827,10 +821,14 @@ TEST_F(ApiTest, EscapingContractOnWireBytes) {
               std::string::npos)
         << r.body;
     // U+2028 passes RAW (Go would escape it; our contract does not).
-    EXPECT_NE(r.body.find("\"name\":\"a\xe2\x80\xa8" "b\""), std::string::npos)
+    EXPECT_NE(r.body.find("\"name\":\"a\xe2\x80\xa8"
+                          "b\""),
+              std::string::npos)
         << r.body;
     // DEL passes raw.
-    EXPECT_NE(r.body.find("\"name\":\"del\x7f" "raw\""), std::string::npos)
+    EXPECT_NE(r.body.find("\"name\":\"del\x7f"
+                          "raw\""),
+              std::string::npos)
         << r.body;
     // The wrong rule (\u0008 for a backspace) must never appear.
     EXPECT_EQ(r.body.find("\\u0008"), std::string::npos) << r.body;
@@ -843,14 +841,16 @@ TEST_F(ApiTest, EscapingContractOnWireBytes) {
 TEST_F(ApiTest, CreateInputContractAtBoundary) {
     // Ill-formed UTF-8 inside a string: rejected (split literal: a hex
     // escape would eat the following 'b').
-    auto r = Req("POST", "/v1/notes", "{\"text\":\"a\xff" "b\"}",
+    auto r = Req("POST", "/v1/notes",
+                 "{\"text\":\"a\xff"
+                 "b\"}",
                  "application/json", Authed());
     EXPECT_EQ(r.status, 400) << r.body;
     EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
 
     // Unpaired surrogate escape: rejected.
-    r = Req("POST", "/v1/notes", "{\"text\":\"\\ud800\"}",
-            "application/json", Authed());
+    r = Req("POST", "/v1/notes", "{\"text\":\"\\ud800\"}", "application/json",
+            Authed());
     EXPECT_EQ(r.status, 400) << r.body;
     EXPECT_EQ(r.body, "{\"error\":\"invalid JSON body\"}\n") << r.body;
 
@@ -891,8 +891,7 @@ TEST_F(ApiTest, DeepNestingBudgetGuard) {
     // Under budget: deep but VALID nesting inside an ignored member
     // decodes and creates (bracket balance verified offline; peak
     // depth 9, far under the 10000 budget).
-    r = Req("POST", "/v1/notes",
-            "{\"text\":\"x\",\"junk\":[[[[[[[[]]]]]]]]}",
+    r = Req("POST", "/v1/notes", "{\"text\":\"x\",\"junk\":[[[[[[[[]]]]]]]]}",
             "application/json", Authed());
     ASSERT_EQ(r.status, 201) << r.body;
 }
@@ -948,7 +947,8 @@ std::string MultipartBody(
     };
     if (file) {
         add_part("Content-Disposition: form-data; name=\"file\"; filename=\"" +
-                 file->filename + "\"\r\n"
+                 file->filename +
+                 "\"\r\n"
                  "Content-Type: application/octet-stream\r\n\r\n" +
                  file->content);
     }
@@ -970,7 +970,8 @@ std::string MpContentType() {
 // list projection with the text chain's first step.
 TEST_F(ApiTest, CreateTextNoteE2E) {
     auto r = Req("POST", "/v1/notes",
-                 "{\"text\":\"buy milk\",\"tags\":[{\"name\":\"errand\",\"by\":\"human\"}]}",
+                 "{\"text\":\"buy "
+                 "milk\",\"tags\":[{\"name\":\"errand\",\"by\":\"human\"}]}",
                  "application/json", Authed());
     ASSERT_EQ(r.status, 201) << r.body;
     const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
@@ -1060,8 +1061,7 @@ TEST_F(ApiTest, CreateValidationBattery) {
          "{\"error\":\"tag \\\"a\\\" has invalid by \\\"robot\\\"\"}\n"},
         {"bad remind_at", "{\"text\":\"x\",\"remind_at\":\"yesterday\"}",
          "{\"error\":\"remind_at must be ISO 8601\"}\n"},
-        {"malformed json", "{\"text\":",
-         "{\"error\":\"invalid JSON body\"}\n"},
+        {"malformed json", "{\"text\":", "{\"error\":\"invalid JSON body\"}\n"},
         {"url rejected", "{\"url\":\"https://example.com\"}",
          "{\"error\":\"url notes are not supported\"}\n"},
         {"priority float", "{\"text\":\"x\",\"priority\":1.5}",
@@ -1108,9 +1108,9 @@ TEST_F(ApiTest, CreateAudioNote) {
     for (int i = 0; i < 64; ++i) {
         audio += static_cast<char>('A' + (i % 26));  // fake audio bytes
     }
-    auto r = Req("POST", "/v1/notes",
-                 MultipartBody(MpFile{"voice.m4a", audio}, {}),
-                 MpContentType(), Authed());
+    auto r =
+        Req("POST", "/v1/notes", MultipartBody(MpFile{"voice.m4a", audio}, {}),
+            MpContentType(), Authed());
     ASSERT_EQ(r.status, 201) << r.body;
     const auto obj = nlohmann::ordered_json::parse(r.body, nullptr, false);
     ASSERT_FALSE(obj.is_discarded()) << r.body;
@@ -1147,21 +1147,21 @@ TEST_F(ApiTest, CreateAudioNote) {
 TEST_F(ApiTest, CreateAudioErrors) {
     // A second server sharing the store/index but capped at 1 MB.
     config::Config cfg;
-    cfg.clients = {config::Client{"phone", TokenHash()}};
+    cfg.clients       = {config::Client{"phone", TokenHash()}};
     cfg.max_upload_mb = 1;
     Server srv(*store_, *idx_, cfg, logger_);
-    auto rt = srv.BuildRouter();
+    auto rt         = srv.BuildRouter();
     const int port2 = rt->bind_to_any_port("127.0.0.1");
     ASSERT_GT(port2, 0);
     std::thread t([&] { rt->listen_after_bind(); });
     rt->wait_until_ready();
 
-    auto Post = [&](const std::optional<MpFile>& file,
-                    const std::vector<std::pair<std::string, std::string>>&
-                        fields) {
-        return Req("POST", "/v1/notes", MultipartBody(file, fields),
-                   MpContentType(), Authed(), port2);
-    };
+    auto Post =
+        [&](const std::optional<MpFile>& file,
+            const std::vector<std::pair<std::string, std::string>>& fields) {
+            return Req("POST", "/v1/notes", MultipartBody(file, fields),
+                       MpContentType(), Authed(), port2);
+        };
 
     // Unsupported extension.
     auto r = Post(MpFile{"notes.txt", "hello"}, {});
@@ -1193,10 +1193,10 @@ TEST_F(ApiTest, CreateAudioErrors) {
     // Port-driven pin on the main (5 MB) server: a non-integer priority
     // field answers 400 before any note is written.
     const std::string audio(16, 'z');
-    auto r2 = Req("POST", "/v1/notes",
-                  MultipartBody(MpFile{"voice.m4a", audio},
-                                {{"priority", "abc"}}),
-                  MpContentType(), Authed());
+    auto r2 =
+        Req("POST", "/v1/notes",
+            MultipartBody(MpFile{"voice.m4a", audio}, {{"priority", "abc"}}),
+            MpContentType(), Authed());
     EXPECT_EQ(r2.status, 400) << r2.body;
     EXPECT_EQ(r2.body, "{\"error\":\"priority must be an integer\"}\n")
         << r2.body;
@@ -1205,14 +1205,13 @@ TEST_F(ApiTest, CreateAudioErrors) {
     // outside the int32 carrier. OUR order checks the priority carrier
     // range in the handler before the store sees the state, so the
     // priority text surfaces (not Go's state-first).
-    auto r3 = Req("POST", "/v1/notes",
-                  MultipartBody(MpFile{"voice.m4a", audio},
-                                {{"state", "bogus"},
-                                 {"priority", "5000000000"}}),
-                  MpContentType(), Authed());
+    auto r3 =
+        Req("POST", "/v1/notes",
+            MultipartBody(MpFile{"voice.m4a", audio},
+                          {{"state", "bogus"}, {"priority", "5000000000"}}),
+            MpContentType(), Authed());
     EXPECT_EQ(r3.status, 400) << r3.body;
-    EXPECT_EQ(r3.body, "{\"error\":\"priority out of range\"}\n")
-        << r3.body;
+    EXPECT_EQ(r3.body, "{\"error\":\"priority out of range\"}\n") << r3.body;
 }
 
 // ---- S2: the mutation routes (append, patch, delete, reindex) ---------------
@@ -1276,8 +1275,8 @@ TEST_F(ApiTest, AppendTextRouteE2E) {
     EXPECT_EQ(wt.body, "{\"error\":\"text must be a string\"}\n") << wt.body;
 
     // Blank text: the store's gate (runs before the lookup).
-    auto bt = Req("POST", "/v1/notes/" + id + "/append",
-                  R"({"text":"   "})", "application/json", Authed());
+    auto bt = Req("POST", "/v1/notes/" + id + "/append", R"({"text":"   "})",
+                  "application/json", Authed());
     EXPECT_EQ(bt.status, 400) << bt.body;
     EXPECT_EQ(bt.body, "{\"error\":\"append requires non-empty text\"}\n")
         << bt.body;
@@ -1290,13 +1289,13 @@ TEST_F(ApiTest, AppendTextRouteE2E) {
 
     // Unknown members: ignored (OUR contract), so this appends.
     auto uk = Req("POST", "/v1/notes/" + id + "/append",
-                  R"({"text":"ignored extras","bogus":1})",
-                  "application/json", Authed());
+                  R"({"text":"ignored extras","bogus":1})", "application/json",
+                  Authed());
     EXPECT_EQ(uk.status, 200) << uk.body;
 
     // Foreign content type: the same 415 text as create.
-    auto ft = Req("POST", "/v1/notes/" + id + "/append", "text=x",
-                  "text/plain", Authed());
+    auto ft = Req("POST", "/v1/notes/" + id + "/append", "text=x", "text/plain",
+                  Authed());
     EXPECT_EQ(ft.status, 415) << ft.body;
     EXPECT_EQ(
         ft.body,
@@ -1311,8 +1310,8 @@ TEST_F(ApiTest, AppendAudioRouteE2E) {
     // Happy path: 200, the chain re-enters at transcribe/pending, and
     // the buffer file lands beside the note JSON.
     auto r = Req("POST", "/v1/notes/" + id + "/append",
-                 MultipartBody(MpFile{"clip.m4a", audio}, {}),
-                 MpContentType(), Authed());
+                 MultipartBody(MpFile{"clip.m4a", audio}, {}), MpContentType(),
+                 Authed());
     ASSERT_EQ(r.status, 200) << r.body;
     auto note = nlohmann::json::parse(r.body);
     EXPECT_EQ(note["id"], id) << r.body;
@@ -1334,10 +1333,10 @@ TEST_F(ApiTest, AppendAudioRouteE2E) {
         return nlohmann::json::parse(g.body)["modified"].get<std::string>();
     };
     const std::string base = CurrentBase();
-    auto ee = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + base +
-                      R"(","entry_edit":{"id":1,"text":"x"}})",
-                  "application/json", Authed());
+    auto ee                = Req("PATCH", "/v1/notes/" + id,
+                                 R"({"base_modified":")" + base +
+                                     R"(","entry_edit":{"id":1,"text":"x"}})",
+                                 "application/json", Authed());
     EXPECT_EQ(ee.status, 409) << ee.body;
     EXPECT_EQ(ee.body,
               "{\"error\":\"transcription in flight; retry after it "
@@ -1349,14 +1348,14 @@ TEST_F(ApiTest, AppendAudioRouteE2E) {
     // (Go's store.go:248 order; AppendText to a missing note answers
     // 404 instead).
     auto bm = Req("POST", "/v1/notes/01JJJJJJJJJJJJJJJJJJJJJJ/append",
-                  MultipartBody(MpFile{"clip.txt", audio}, {}),
-                  MpContentType(), Authed());
+                  MultipartBody(MpFile{"clip.txt", audio}, {}), MpContentType(),
+                  Authed());
     EXPECT_EQ(bm.status, 415) << bm.body;
 
     // Bad extension on an existing note: 415 with the whitelisted text.
     auto be = Req("POST", "/v1/notes/" + id + "/append",
-                  MultipartBody(MpFile{"clip.txt", audio}, {}),
-                  MpContentType(), Authed());
+                  MultipartBody(MpFile{"clip.txt", audio}, {}), MpContentType(),
+                  Authed());
     EXPECT_EQ(be.status, 415) << be.body;
     EXPECT_EQ(be.body, "{\"error\":\"unsupported audio format .txt\"}\n")
         << be.body;
@@ -1366,8 +1365,8 @@ TEST_F(ApiTest, AppendAudioRouteE2E) {
     // with NO parts at all is rejected by the library's parser before
     // the handler runs (bare 400, empty body).
     auto mf = Req("POST", "/v1/notes/" + id + "/append",
-                  MultipartBody(std::nullopt, {{"noop", "1"}}),
-                  MpContentType(), Authed());
+                  MultipartBody(std::nullopt, {{"noop", "1"}}), MpContentType(),
+                  Authed());
     EXPECT_EQ(mf.status, 400) << mf.body;
     EXPECT_EQ(mf.body, "{\"error\":\"file field is required\"}\n") << mf.body;
 
@@ -1383,15 +1382,15 @@ TEST_F(ApiTest, AppendAudioRouteE2E) {
 
 TEST_F(ApiTest, PatchFieldsBattery) {
     const std::string id = CreateNote("buy milk");
-    auto CurrentBase = [&]() {
+    auto CurrentBase     = [&]() {
         auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
         EXPECT_EQ(g.status, 200) << g.body;
         return nlohmann::json::parse(g.body)["modified"].get<std::string>();
     };
 
     // Missing base_modified: the required-field text.
-    auto nb = Req("PATCH", "/v1/notes/" + id, "{}", "application/json",
-                  Authed());
+    auto nb =
+        Req("PATCH", "/v1/notes/" + id, "{}", "application/json", Authed());
     EXPECT_EQ(nb.status, 400) << nb.body;
     EXPECT_EQ(nb.body, "{\"error\":\"base_modified is required\"}\n")
         << nb.body;
@@ -1402,9 +1401,9 @@ TEST_F(ApiTest, PatchFieldsBattery) {
     EXPECT_EQ(wb.status, 400) << wb.body;
     EXPECT_EQ(wb.body, "{\"error\":\"base_modified must be a string\"}\n")
         << wb.body;
-    auto ib = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":"yesterday"})", "application/json",
-                  Authed());
+    auto ib =
+        Req("PATCH", "/v1/notes/" + id, R"({"base_modified":"yesterday"})",
+            "application/json", Authed());
     EXPECT_EQ(ib.status, 400) << ib.body;
     EXPECT_EQ(ib.body, "{\"error\":\"base_modified must be ISO 8601\"}\n")
         << ib.body;
@@ -1414,33 +1413,33 @@ TEST_F(ApiTest, PatchFieldsBattery) {
                   "application/json", Authed());
     EXPECT_EQ(mj.status, 400) << mj.body;
     EXPECT_EQ(mj.body, "{\"error\":\"invalid JSON body\"}\n") << mj.body;
-    auto ta = Req("PATCH", "/v1/notes/" + id, "[1]", "application/json",
-                  Authed());
+    auto ta =
+        Req("PATCH", "/v1/notes/" + id, "[1]", "application/json", Authed());
     EXPECT_EQ(ta.status, 400) << ta.body;
     EXPECT_EQ(ta.body, "{\"error\":\"invalid JSON body\"}\n") << ta.body;
 
     // State change: 200 + the stamped note.
-    auto st = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","state":"todo"})",
-                  "application/json", Authed());
+    auto st =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","state":"todo"})",
+            "application/json", Authed());
     ASSERT_EQ(st.status, 200) << st.body;
     EXPECT_EQ(nlohmann::json::parse(st.body)["state"], "todo") << st.body;
 
     // Invalid state: the store's text through the default arm.
-    auto bs = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","state":"bogus"})",
-                  "application/json", Authed());
+    auto bs =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","state":"bogus"})",
+            "application/json", Authed());
     EXPECT_EQ(bs.status, 400) << bs.body;
     EXPECT_EQ(bs.body, "{\"error\":\"invalid state \\\"bogus\\\"\"}\n")
         << bs.body;
 
     // Tags: whole-list replace; form-one defaults by to "human".
-    auto tg = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","tags":["work"]})",
-                  "application/json", Authed());
+    auto tg =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","tags":["work"]})",
+            "application/json", Authed());
     ASSERT_EQ(tg.status, 200) << tg.body;
     auto tn = nlohmann::json::parse(tg.body);
     ASSERT_EQ(tn["tags"].size(), 1u) << tg.body;
@@ -1453,15 +1452,14 @@ TEST_F(ApiTest, PatchFieldsBattery) {
                       R"(","tags":[{"name":"x","by":"robot"}]})",
                   "application/json", Authed());
     EXPECT_EQ(gt.status, 400) << gt.body;
-    EXPECT_EQ(gt.body,
-              "{\"error\":\"invalid tag {Name:x By:robot}\"}\n")
+    EXPECT_EQ(gt.body, "{\"error\":\"invalid tag {Name:x By:robot}\"}\n")
         << gt.body;
 
     // Bad tags shape: the both-forms text.
-    auto bt = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","tags":"work"})",
-                  "application/json", Authed());
+    auto bt =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","tags":"work"})",
+            "application/json", Authed());
     EXPECT_EQ(bt.status, 400) << bt.body;
     EXPECT_EQ(bt.body,
               "{\"error\":\"tags must be [\\\"name\\\",...] or "
@@ -1471,31 +1469,31 @@ TEST_F(ApiTest, PatchFieldsBattery) {
     // Priority: the int64 carrier reaches the store's range text for
     // out-of-int32 literals (Go's *int width; the C++ Patch carrier was
     // widened to match).
-    auto p5 = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","priority":5})",
-                  "application/json", Authed());
+    auto p5 =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","priority":5})",
+            "application/json", Authed());
     ASSERT_EQ(p5.status, 200) << p5.body;
     EXPECT_EQ(nlohmann::json::parse(p5.body)["priority"], 5) << p5.body;
-    auto p99 = Req("PATCH", "/v1/notes/" + id,
-                   R"({"base_modified":")" + CurrentBase() +
-                       R"(","priority":99})",
-                   "application/json", Authed());
+    auto p99 =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","priority":99})",
+            "application/json", Authed());
     EXPECT_EQ(p99.status, 400) << p99.body;
     EXPECT_EQ(p99.body, "{\"error\":\"priority 99 outside -20..19\"}\n")
         << p99.body;
-    auto pbig = Req("PATCH", "/v1/notes/" + id,
-                    R"({"base_modified":")" + CurrentBase() +
-                        R"(","priority":5000000000})",
-                    "application/json", Authed());
+    auto pbig = Req(
+        "PATCH", "/v1/notes/" + id,
+        R"({"base_modified":")" + CurrentBase() + R"(","priority":5000000000})",
+        "application/json", Authed());
     EXPECT_EQ(pbig.status, 400) << pbig.body;
     EXPECT_EQ(pbig.body,
               "{\"error\":\"priority 5000000000 outside -20..19\"}\n")
         << pbig.body;
-    auto pfl = Req("PATCH", "/v1/notes/" + id,
-                   R"({"base_modified":")" + CurrentBase() +
-                       R"(","priority":1.5})",
-                   "application/json", Authed());
+    auto pfl =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","priority":1.5})",
+            "application/json", Authed());
     EXPECT_EQ(pfl.status, 400) << pfl.body;
     EXPECT_EQ(pfl.body, "{\"error\":\"priority must be an integer\"}\n")
         << pfl.body;
@@ -1509,13 +1507,12 @@ TEST_F(ApiTest, PatchFieldsBattery) {
     EXPECT_EQ(nlohmann::json::parse(rs.body)["remind_at"],
               "2026-12-10T09:00:00Z")
         << rs.body;
-    auto rc = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","remind_at":null})",
-                  "application/json", Authed());
+    auto rc =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","remind_at":null})",
+            "application/json", Authed());
     ASSERT_EQ(rc.status, 200) << rc.body;
-    EXPECT_EQ(nlohmann::json::parse(rc.body)["remind_at"], nullptr)
-        << rc.body;
+    EXPECT_EQ(nlohmann::json::parse(rc.body)["remind_at"], nullptr) << rc.body;
     auto rb = Req("PATCH", "/v1/notes/" + id,
                   R"({"base_modified":")" + CurrentBase() +
                       R"(","remind_at":"yesterday"})",
@@ -1523,23 +1520,21 @@ TEST_F(ApiTest, PatchFieldsBattery) {
     EXPECT_EQ(rb.status, 400) << rb.body;
     EXPECT_EQ(rb.body, "{\"error\":\"remind_at must be ISO 8601\"}\n")
         << rb.body;
-    auto rt = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","remind_at":5})",
-                  "application/json", Authed());
+    auto rt =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","remind_at":5})",
+            "application/json", Authed());
     EXPECT_EQ(rt.status, 400) << rt.body;
-    EXPECT_EQ(rt.body,
-              "{\"error\":\"remind_at must be a string or null\"}\n")
+    EXPECT_EQ(rt.body, "{\"error\":\"remind_at must be a string or null\"}\n")
         << rt.body;
 
     // defer_until shares the nullable contract (one spot check).
-    auto df = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","defer_until":true})",
-                  "application/json", Authed());
+    auto df = Req(
+        "PATCH", "/v1/notes/" + id,
+        R"({"base_modified":")" + CurrentBase() + R"(","defer_until":true})",
+        "application/json", Authed());
     EXPECT_EQ(df.status, 400) << df.body;
-    EXPECT_EQ(df.body,
-              "{\"error\":\"defer_until must be a string or null\"}\n")
+    EXPECT_EQ(df.body, "{\"error\":\"defer_until must be a string or null\"}\n")
         << df.body;
 
     // entry_edit: rewrite entry 1; unknown id answers the store's text.
@@ -1556,10 +1551,10 @@ TEST_F(ApiTest, PatchFieldsBattery) {
                   "application/json", Authed());
     EXPECT_EQ(e9.status, 400) << e9.body;
     EXPECT_EQ(e9.body, "{\"error\":\"entry id not found: 99\"}\n") << e9.body;
-    auto eo = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","entry_edit":5})",
-                  "application/json", Authed());
+    auto eo =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","entry_edit":5})",
+            "application/json", Authed());
     EXPECT_EQ(eo.status, 400) << eo.body;
     EXPECT_EQ(eo.body, "{\"error\":\"entry_edit must be an object\"}\n")
         << eo.body;
@@ -1570,22 +1565,20 @@ TEST_F(ApiTest, PatchFieldsBattery) {
                       R"(","entry_edit":{"id":"x"}})",
                   "application/json", Authed());
     EXPECT_EQ(ew.status, 400) << ew.body;
-    EXPECT_EQ(ew.body,
-              "{\"error\":\"entry_edit.id must be an integer\"}\n")
+    EXPECT_EQ(ew.body, "{\"error\":\"entry_edit.id must be an integer\"}\n")
         << ew.body;
     auto es = Req("PATCH", "/v1/notes/" + id,
                   R"({"base_modified":")" + CurrentBase() +
                       R"(","entry_edit":{"text":7}})",
                   "application/json", Authed());
     EXPECT_EQ(es.status, 400) << es.body;
-    EXPECT_EQ(es.body,
-              "{\"error\":\"entry_edit.text must be a string\"}\n")
+    EXPECT_EQ(es.body, "{\"error\":\"entry_edit.text must be a string\"}\n")
         << es.body;
 }
 
 TEST_F(ApiTest, PatchConflictCarriesCurrentNote) {
     const std::string id = CreateNote("buy milk");
-    auto CurrentBase = [&]() {
+    auto CurrentBase     = [&]() {
         auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
         EXPECT_EQ(g.status, 200) << g.body;
         return nlohmann::json::parse(g.body)["modified"].get<std::string>();
@@ -1604,10 +1597,10 @@ TEST_F(ApiTest, PatchConflictCarriesCurrentNote) {
 
     // The correct base then succeeds: the conflict was the stamp, not
     // the note.
-    auto ok = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","state":"todo"})",
-                  "application/json", Authed());
+    auto ok =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","state":"todo"})",
+            "application/json", Authed());
     EXPECT_EQ(ok.status, 200) << ok.body;
     EXPECT_EQ(nlohmann::json::parse(ok.body)["state"], "todo") << ok.body;
 }
@@ -1711,13 +1704,11 @@ TEST_F(ApiTest, OversizeMutationBodies) {
 
     // Exactly 1 MB: accepted (the check is >, not >=). The padding is
     // DERIVED from the framing sizes, not a hardcoded constant.
-    const std::size_t cap = std::size_t{1} << 20;
+    const std::size_t cap    = std::size_t{1} << 20;
     const std::string prefix = R"({"text":")";
     const std::string suffix = R"("})";
-    const std::string exact = prefix +
-                              std::string(cap - prefix.size() - suffix.size(),
-                                          'x') +
-                              suffix;
+    const std::string exact =
+        prefix + std::string(cap - prefix.size() - suffix.size(), 'x') + suffix;
     ASSERT_EQ(exact.size(), cap);
     auto re = Req("POST", "/v1/notes", exact, "application/json", Authed());
     EXPECT_EQ(re.status, 201) << re.body;
@@ -1727,9 +1718,8 @@ TEST_F(ApiTest, OversizeMutationBodies) {
 // alone; an EMPTY ARRAY CLEARS it. (Absent is pinned implicitly by the
 // other patch cases; null and [] are pinned here.)
 TEST_F(ApiTest, PatchNullableTags) {
-    const std::string id =
-        CreateNote("tagged", {domain::Tag{"work", "human"}});
-    auto CurrentBase = [&]() {
+    const std::string id = CreateNote("tagged", {domain::Tag{"work", "human"}});
+    auto CurrentBase     = [&]() {
         auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
         EXPECT_EQ(g.status, 200) << g.body;
         return nlohmann::json::parse(g.body)["modified"].get<std::string>();
@@ -1737,8 +1727,7 @@ TEST_F(ApiTest, PatchNullableTags) {
 
     // null: leave alone.
     auto rn = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","tags":null})",
+                  R"({"base_modified":")" + CurrentBase() + R"(","tags":null})",
                   "application/json", Authed());
     ASSERT_EQ(rn.status, 200) << rn.body;
     auto nn = nlohmann::json::parse(rn.body);
@@ -1747,8 +1736,7 @@ TEST_F(ApiTest, PatchNullableTags) {
 
     // []: clear the whole list.
     auto rc = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","tags":[]})",
+                  R"({"base_modified":")" + CurrentBase() + R"(","tags":[]})",
                   "application/json", Authed());
     ASSERT_EQ(rc.status, 200) << rc.body;
     EXPECT_EQ(nlohmann::json::parse(rc.body)["tags"].size(), 0u) << rc.body;
@@ -1794,25 +1782,22 @@ TEST_F(ApiTest, ReindexSurvivesUnreadableFiles) {
 // serves base_modified: a fractional stamp there truncates to whole
 // seconds and satisfies the concurrency check.
 TEST_F(ApiTest, LenientTimestampReadAtApiBoundary) {
-    auto f = Req("GET", "/v1/notes?modified_since=2026-12-09T00:00:00.500Z",
-                 "", "", Authed());
+    auto f = Req("GET", "/v1/notes?modified_since=2026-12-09T00:00:00.500Z", "",
+                 "", Authed());
     EXPECT_EQ(f.status, 200) << f.body;
-    auto o = Req(
-        "GET",
-        "/v1/notes?modified_since=2026-12-09T02:00:00%2B02:00", "", "",
-        Authed());
+    auto o = Req("GET", "/v1/notes?modified_since=2026-12-09T02:00:00%2B02:00",
+                 "", "", Authed());
     EXPECT_EQ(o.status, 200) << o.body;
 
     const std::string id = CreateNote("stamp probe");
-    auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+    auto g               = Req("GET", "/v1/notes/" + id, "", "", Authed());
     ASSERT_EQ(g.status, 200) << g.body;
     const std::string mod =
         nlohmann::json::parse(g.body)["modified"].get<std::string>();
     // The whole-second stamp with a fraction spliced in before the Z.
     const std::string frac_base = mod.substr(0, mod.size() - 1) + ".500Z";
     auto p = Req("PATCH", "/v1/notes/" + id,
-                 R"({"base_modified":")" + frac_base +
-                     R"(","state":"todo"})",
+                 R"({"base_modified":")" + frac_base + R"(","state":"todo"})",
                  "application/json", Authed());
     EXPECT_EQ(p.status, 200) << p.body;
     EXPECT_EQ(nlohmann::json::parse(p.body)["state"], "todo") << p.body;
@@ -1824,10 +1809,10 @@ TEST_F(ApiTest, LenientTimestampReadAtApiBoundary) {
 // answers the both-forms text.
 TEST_F(ApiTest, CreateAudioTagsFormField) {
     const std::string audio(16, 'z');
-    auto ok = Req("POST", "/v1/notes",
-                  MultipartBody(MpFile{"voice.m4a", audio},
-                                {{"tags", "[\"work\"]"}}),
-                  MpContentType(), Authed());
+    auto ok =
+        Req("POST", "/v1/notes",
+            MultipartBody(MpFile{"voice.m4a", audio}, {{"tags", "[\"work\"]"}}),
+            MpContentType(), Authed());
     ASSERT_EQ(ok.status, 201) << ok.body;
     const std::string id =
         nlohmann::json::parse(ok.body)["id"].get<std::string>();
@@ -1838,10 +1823,10 @@ TEST_F(ApiTest, CreateAudioTagsFormField) {
     EXPECT_EQ(tags[0]["name"], "work") << g.body;
     EXPECT_EQ(tags[0]["by"], "human") << g.body;
 
-    auto bad = Req("POST", "/v1/notes",
-                   MultipartBody(MpFile{"voice.m4a", audio},
-                                 {{"tags", "not json"}}),
-                   MpContentType(), Authed());
+    auto bad =
+        Req("POST", "/v1/notes",
+            MultipartBody(MpFile{"voice.m4a", audio}, {{"tags", "not json"}}),
+            MpContentType(), Authed());
     EXPECT_EQ(bad.status, 400) << bad.body;
     EXPECT_EQ(bad.body,
               "{\"error\":\"tags must be [\\\"name\\\",...] or "
@@ -1855,15 +1840,15 @@ TEST_F(ApiTest, CreateAudioTagsFormField) {
 // not-found text.
 TEST_F(ApiTest, PatchEntryEditStructZeroRule) {
     const std::string id = CreateNote("zero probe");
-    auto CurrentBase = [&]() {
+    auto CurrentBase     = [&]() {
         auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
         EXPECT_EQ(g.status, 200) << g.body;
         return nlohmann::json::parse(g.body)["modified"].get<std::string>();
     };
-    auto e0 = Req("PATCH", "/v1/notes/" + id,
-                  R"({"base_modified":")" + CurrentBase() +
-                      R"(","entry_edit":{}})",
-                  "application/json", Authed());
+    auto e0 =
+        Req("PATCH", "/v1/notes/" + id,
+            R"({"base_modified":")" + CurrentBase() + R"(","entry_edit":{}})",
+            "application/json", Authed());
     EXPECT_EQ(e0.status, 400) << e0.body;
     EXPECT_EQ(e0.body, "{\"error\":\"entry id not found: 0\"}\n") << e0.body;
     auto en = Req("PATCH", "/v1/notes/" + id,

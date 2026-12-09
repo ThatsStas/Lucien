@@ -5,10 +5,10 @@
 // a fully conforming C++23 library defines the higher tier, which is what
 // this asserts. Keep ">=", not "==": SD-6 reserves 202606L for C++29.
 
+#include <gtest/gtest.h>
+
 #include <expected>
 #include <utility>
-
-#include <gtest/gtest.h>
 
 static_assert(__cpp_lib_expected >= 202211L);
 

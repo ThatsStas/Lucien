@@ -10,7 +10,8 @@ std::string ContentHash(std::span<const domain::Entry> entries) {
     // texts join to a single "\n".
     std::string joined;
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (i != 0) joined += '\n';
+        if (i != 0)
+            joined += '\n';
         joined += entries[i].text;
     }
     const std::span<const std::byte> bytes(

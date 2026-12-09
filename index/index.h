@@ -70,9 +70,9 @@ struct Filters {
     std::chrono::seconds max_age{0};
     std::optional<std::chrono::system_clock::time_point> modified_since{};
     bool remind_due = false;
-    bool defer_due = false;
+    bool defer_due  = false;
     std::string processing_status{};
-    int limit = 0;   // <=0 -> 100; >1000 -> 1000
+    int limit  = 0;  // <=0 -> 100; >1000 -> 1000
     int offset = 0;  // <0 -> 0
 };
 
@@ -84,7 +84,7 @@ struct TagCount {
 };
 
 class Index final : public store::Index {
-  public:
+   public:
     // Opens (creating if needed) the index database at path. The parent
     // directory is created PRIVATELY (index.go:35's MkdirAll 0o700:
     // every created level pinned owner-only). Pragmas pinned at open:
@@ -103,7 +103,7 @@ class Index final : public store::Index {
 
     ~Index() override;
 
-    Index(const Index&) = delete;
+    Index(const Index&)            = delete;
     Index& operator=(const Index&) = delete;
 
     // --- store::Index seam (index.go:110-186) ---------------------------
@@ -165,7 +165,7 @@ class Index final : public store::Index {
 
     const std::filesystem::path& path() const { return path_; }
 
-  private:
+   private:
     struct Impl;
     explicit Index(std::filesystem::path path);
 

@@ -20,7 +20,7 @@
 namespace lucien::store {
 
 class Git final : public Vcs {
-  public:
+   public:
     // logger nullptr -> log::Default() (git.go's nil -> slog.Default()).
     Git(std::filesystem::path dir,
         std::shared_ptr<log::Logger> logger = nullptr);
@@ -39,15 +39,14 @@ class Git final : public Vcs {
         const std::vector<std::string>& paths,
         const std::string& message) override;
 
-  private:
+   private:
     // Runs "git -C dir_ args..." capturing the combined output. The
     // error text mirrors Go's "git <args>: <err>: <trimmed output>"
     // (git.go:83-84) on EVERY failure path, infrastructure failures
     // (pipe, fork, drain read) included; their inner text is the
     // flattened errno reason. Success logs the debug "git command"
     // line with the duration.
-    std::expected<void, StoreError> Run(
-        const std::vector<std::string>& args);
+    std::expected<void, StoreError> Run(const std::vector<std::string>& args);
 
     std::filesystem::path dir_;
     std::shared_ptr<log::Logger> log_;

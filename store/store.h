@@ -52,8 +52,8 @@ using Clock = std::chrono::system_clock;
 // RecordingVcs records calls; Git (git.h) is the production
 // implementation.
 class Vcs {
-  public:
-    virtual ~Vcs() = default;
+   public:
+    virtual ~Vcs()                                 = default;
     virtual std::expected<void, StoreError> Init() = 0;
     virtual std::expected<void, StoreError> CommitPaths(
         const std::vector<std::string>& paths, const std::string& message) = 0;
@@ -63,7 +63,7 @@ class Vcs {
 // files (store.go:43-46). Derived state: a failed update heals via
 // POST /v1/admin/reindex.
 class Index {
-  public:
+   public:
     virtual ~Index() = default;
     virtual std::expected<void, StoreError> Upsert(const domain::Note& n) = 0;
     virtual std::expected<void, StoreError> Remove(const std::string& id) = 0;
@@ -79,10 +79,11 @@ struct RecordedCommit {
 };
 
 class RecordingVcs final : public Vcs {
-  public:
+   public:
     std::expected<void, StoreError> Init() override;
     std::expected<void, StoreError> CommitPaths(
-        const std::vector<std::string>& paths, const std::string& message) override;
+        const std::vector<std::string>& paths,
+        const std::string& message) override;
     int Inits() const;
     std::vector<RecordedCommit> Commits() const;
 
@@ -91,21 +92,21 @@ class RecordingVcs final : public Vcs {
     // their server-error mappings end to end.
     void SetCommitFailure(bool fail);
 
-  private:
+   private:
     mutable std::mutex mu_;
-    int inits_ = 0;
+    int inits_           = 0;
     bool commit_failure_ = false;
     std::vector<RecordedCommit> commits_;
 };
 
 class RecordingIndex final : public Index {
-  public:
+   public:
     std::expected<void, StoreError> Upsert(const domain::Note& n) override;
     std::expected<void, StoreError> Remove(const std::string& id) override;
     std::vector<domain::Note> Upserts() const;
     std::vector<std::string> Removals() const;
 
-  private:
+   private:
     mutable std::mutex mu_;
     std::vector<domain::Note> upserts_;
     std::vector<std::string> removals_;
@@ -169,7 +170,7 @@ struct Patch {
 bool SupportedAudioExt(std::string_view ext);
 
 class Store {
-  public:
+   public:
     // logger nullptr -> log::Default() (store.go:62-65's nil ->
     // slog.Default()). Call before concurrent use, like the setters.
     Store(std::filesystem::path dir, Vcs& vcs, Index& idx,
@@ -197,8 +198,8 @@ class Store {
 
     // Appends a text entry and re-enters the chain at embed (store.go:221).
     // Blank text is rejected before the note is even looked up.
-    std::expected<domain::Note, StoreError> AppendText(
-        const std::string& id, std::string_view text);
+    std::expected<domain::Note, StoreError> AppendText(const std::string& id,
+                                                       std::string_view text);
 
     // Stores an extra buffer <id>.<n>.<ext> and re-enters the chain at
     // transcribe (DESIGN.md 5.3, store.go:248). The extension is
@@ -213,8 +214,7 @@ class Store {
     // with it. A content-equal patch is a no-op: no persist, no commit,
     // no wake. Edits never fire the worker wake hook.
     std::expected<domain::Note, StoreError> Edit(
-        const std::string& id, const Patch& p,
-        Clock::time_point base_modified);
+        const std::string& id, const Patch& p, Clock::time_point base_modified);
 
     // Moves the note JSON and every buffer file to .trash/ and commits
     // both sides of the move so git history retains the content
@@ -252,8 +252,7 @@ class Store {
     // after a successful persist (store.go:505-511).
     std::expected<domain::Note, StoreError> FailStep(
         const std::string& id, const std::string& step, int retry_count,
-        std::optional<Clock::time_point> next_retry,
-        std::string last_err);
+        std::optional<Clock::time_point> next_retry, std::string last_err);
 
     // Lists the note's audio buffer files ordered by BUFFER NUMBER
     // (capture order), so a multi-buffer transcription replays them in
@@ -312,12 +311,11 @@ class Store {
     // healthy notes still return (store.go:627).
     std::expected<AllResult, StoreError> All();
 
-  private:
+   private:
     std::string newID();
-    std::expected<void, StoreError> persist(const domain::Note& n,
-                                            const std::vector<std::string>& paths,
-                                            const std::string& msg, bool commit,
-                                            bool wake);
+    std::expected<void, StoreError> persist(
+        const domain::Note& n, const std::vector<std::string>& paths,
+        const std::string& msg, bool commit, bool wake);
     // Read's body, for callers already holding mu_ (All iterates under
     // one lock acquisition).
     std::expected<domain::Note, StoreError> read_locked(const std::string& id);
@@ -326,8 +324,7 @@ class Store {
     std::filesystem::path note_path(const std::string& id) const;
     // Highest existing buffer number for (id, ext) plus one
     // (store.go:733-751); enumeration failure fails open with 1.
-    long long next_buffer(const std::string& id,
-                          const std::string& ext) const;
+    long long next_buffer(const std::string& id, const std::string& ext) const;
 
     std::filesystem::path dir_;
     Vcs& vcs_;

@@ -18,14 +18,14 @@ namespace lucien::domain {
 
 // Processing steps and statuses (DESIGN.md 4, 5).
 inline constexpr std::string_view StepTranscribe = "transcribe";
-inline constexpr std::string_view StepExtract = "extract";
-inline constexpr std::string_view StepTag = "tag";
-inline constexpr std::string_view StepEmbed = "embed";
-inline constexpr std::string_view StepNone = "none";
+inline constexpr std::string_view StepExtract    = "extract";
+inline constexpr std::string_view StepTag        = "tag";
+inline constexpr std::string_view StepEmbed      = "embed";
+inline constexpr std::string_view StepNone       = "none";
 
 inline constexpr std::string_view StatusPending = "pending";
 inline constexpr std::string_view StatusRunning = "running";
-inline constexpr std::string_view StatusFailed = "failed";
+inline constexpr std::string_view StatusFailed  = "failed";
 
 // Validity predicates over the schema's finite vocabularies (the note.go
 // sets).

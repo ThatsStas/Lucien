@@ -13,6 +13,7 @@
 
 #include "store.h"
 
+#include <gtest/gtest.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -30,8 +31,6 @@
 #include "content_hash.h"
 #include "domain/note.h"
 #include "ulid/ulid.h"
-
-#include <gtest/gtest.h>
 
 namespace lucien::store {
 namespace {
@@ -51,7 +50,8 @@ Clock::time_point FakeInstant() {
 
 // Truncated fake now: 2026-12-06T15:30:44Z exactly.
 Clock::time_point FakeNow() {
-    return Clock::time_point(std::chrono::nanoseconds(kFakeEpochSec * 1000000000LL));
+    return Clock::time_point(
+        std::chrono::nanoseconds(kFakeEpochSec * 1000000000LL));
 }
 
 // Hand-built valid ULIDs for corrupt-file scenarios (26 Crockford chars).
@@ -81,17 +81,17 @@ std::string ReadFile(const fs::path& p) {
 // A schema-valid note with the given id, for hand-placing files.
 Note BaseNote(std::string id) {
     Note n;
-    n.id = std::move(id);
+    n.id      = std::move(id);
     n.created = n.modified = n.state_changed_at = FakeNow();
-    n.state = "inbox";
-    n.source.kind = "text";
-    n.processing.step = std::string(domain::StepTag);
+    n.state                                     = "inbox";
+    n.source.kind                               = "text";
+    n.processing.step                           = std::string(domain::StepTag);
     n.processing.status = std::string(domain::StatusPending);
     return n;
 }
 
 class StoreTest : public ::testing::Test {
-  protected:
+   protected:
     void SetUp() override {
         dir_ = fs::temp_directory_path() /
                ("lucien-store-" + std::to_string(::getpid()) + "-" +
@@ -110,7 +110,7 @@ class StoreTest : public ::testing::Test {
     CreateRequest TextReq(std::string text) {
         CreateRequest req;
         req.source_kind = "text";
-        req.text = std::move(text);
+        req.text        = std::move(text);
         return req;
     }
 
@@ -119,7 +119,7 @@ class StoreTest : public ::testing::Test {
     RecordingIndex idx_;
     std::unique_ptr<Store> store_;
 
-  private:
+   private:
     static inline std::size_t next_tag_ = 0;
 };
 
@@ -140,11 +140,12 @@ TEST_F(StoreTest, InitCreatesDirsAt0700AndCallsVcs) {
     EXPECT_EQ(vcs_.Inits(), 1);
     // Disclosure 7's reset half: a LOOSENED pre-existing mode is
     // re-pinned by the next Init (Go's MkdirAll would preserve it).
-    std::filesystem::permissions(
-        dir_,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
-            std::filesystem::perms::owner_exec | std::filesystem::perms::group_read,
-        std::filesystem::perm_options::replace);
+    std::filesystem::permissions(dir_,
+                                 std::filesystem::perms::owner_read |
+                                     std::filesystem::perms::owner_write |
+                                     std::filesystem::perms::owner_exec |
+                                     std::filesystem::perms::group_read,
+                                 std::filesystem::perm_options::replace);
     // Idempotent re-Init, like the Go boot path.
     ASSERT_TRUE(store_->Init().has_value());
     EXPECT_EQ(vcs_.Inits(), 2);
@@ -159,7 +160,7 @@ TEST_F(StoreTest, InitCreatesMissingAncestorsAt0700LikeMkdirAll) {
     // (MkdirAll does not touch them; only the leaf pin is the disclosed
     // hardening, and it applies to the notes/trash directories only).
     const auto root_perms_before = fs::status(dir_).permissions();
-    const auto deep = dir_ / "anc-one" / "anc-two" / "notes";
+    const auto deep              = dir_ / "anc-one" / "anc-two" / "notes";
     RecordingVcs vcs2;
     RecordingIndex idx2;
     Store deep_store(deep, vcs2, idx2);
@@ -223,13 +224,14 @@ TEST_F(StoreTest, CreatePopulatesFieldsPerStoreGo) {
     EXPECT_FALSE(n.defer_until.has_value());
     // The frozen clock's sub-second fraction never reaches the file.
     const std::string file = ReadFile(dir_ / (n.id + ".json"));
-    EXPECT_NE(file.find("\"created\": \"2026-12-06T15:30:44Z\""), std::string::npos);
+    EXPECT_NE(file.find("\"created\": \"2026-12-06T15:30:44Z\""),
+              std::string::npos);
     EXPECT_EQ(file.find('.'), std::string::npos);  // no fraction anywhere
 }
 
 TEST_F(StoreTest, MonotonicIdsWithinFrozenMilliseconds) {
     ASSERT_TRUE(store_->Init().has_value());
-    const auto first = store_->Create(TextReq("first"));
+    const auto first  = store_->Create(TextReq("first"));
     const auto second = store_->Create(TextReq("second"));
     ASSERT_TRUE(first.has_value()) << (first ? "" : first.error().message);
     ASSERT_TRUE(second.has_value()) << (second ? "" : second.error().message);
@@ -240,29 +242,29 @@ TEST_F(StoreTest, MonotonicIdsWithinFrozenMilliseconds) {
 TEST_F(StoreTest, ValidationGatesMirrorGoMessages) {
     ASSERT_TRUE(store_->Init().has_value());
 
-    auto req = TextReq("x");
+    auto req     = TextReq("x");
     req.priority = 20;
-    auto r = store_->Create(req);
+    auto r       = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message, "priority 20 outside -20..19");
 
-    req = TextReq("x");
+    req       = TextReq("x");
     req.state = "bogus";
-    r = store_->Create(req);
+    r         = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message, "invalid state \"bogus\"");
 
-    req = TextReq("x");
+    req             = TextReq("x");
     req.source_kind = "bogus";
-    r = store_->Create(req);
+    r               = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message, "invalid source kind \"bogus\"");
 
     req = TextReq("   ");
-    r = store_->Create(req);
+    r   = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message, "text note requires non-empty text");
@@ -271,9 +273,9 @@ TEST_F(StoreTest, ValidationGatesMirrorGoMessages) {
 TEST_F(StoreTest, AudioFlowWritesBufferBeforeJsonAndRecordsCommit) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
-    req.source_kind = "audio";
-    req.audio = Bytes("RIFF....fake-audio-payload");
-    req.audio_ext = ".M4A";
+    req.source_kind    = "audio";
+    req.audio          = Bytes("RIFF....fake-audio-payload");
+    req.audio_ext      = ".M4A";
     const auto created = store_->Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
@@ -300,29 +302,29 @@ TEST_F(StoreTest, AudioExtensionNormalizationAndGates) {
 
     // Uppercase, no dot: normalised to "flac".
     CreateRequest req;
-    req.source_kind = "audio";
-    req.audio = Bytes("x");
-    req.audio_ext = "FLAC";
+    req.source_kind    = "audio";
+    req.audio          = Bytes("x");
+    req.audio_ext      = "FLAC";
     const auto created = store_->Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
     EXPECT_TRUE(fs::exists(dir_ / (created->id + ".1.flac")));
 
     // Bad extension: UnsupportedAudio with the normalised ext quoted.
-    req = CreateRequest{};
+    req             = CreateRequest{};
     req.source_kind = "audio";
-    req.audio = Bytes("x");
-    req.audio_ext = "txt";
-    auto r = store_->Create(req);
+    req.audio       = Bytes("x");
+    req.audio_ext   = "txt";
+    auto r          = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::UnsupportedAudio);
     EXPECT_EQ(r.error().message, "unsupported audio format: \"txt\"");
 
     // Missing audio data: Validation.
-    req = CreateRequest{};
+    req             = CreateRequest{};
     req.source_kind = "audio";
-    req.audio_ext = "m4a";
-    r = store_->Create(req);
+    req.audio_ext   = "m4a";
+    r               = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message, "audio note requires audio data");
@@ -330,11 +332,11 @@ TEST_F(StoreTest, AudioExtensionNormalizationAndGates) {
     // The inverse of the disclosed trim divergence: an NBSP-padded
     // extension is rejected HERE, where Go's Unicode-aware trim would
     // normalise it to "m4a" and accept (store.cc discloses).
-    req = CreateRequest{};
+    req             = CreateRequest{};
     req.source_kind = "audio";
-    req.audio = Bytes("x");
-    req.audio_ext = "m4a\xc2\xa0";
-    r = store_->Create(req);
+    req.audio       = Bytes("x");
+    req.audio_ext   = "m4a\xc2\xa0";
+    r               = store_->Create(req);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::UnsupportedAudio);
 }
@@ -345,8 +347,8 @@ TEST_F(StoreTest, ExoticWhitespaceTextIsAcceptedPerDisclosure) {
     // Go's strings.TrimSpace would reject it (store.cc discloses).
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
-    req.source_kind = "text";
-    req.text = "\xc2\xa0\xc2\xa0";  // two NBSPs
+    req.source_kind    = "text";
+    req.text           = "\xc2\xa0\xc2\xa0";  // two NBSPs
     const auto created = store_->Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
@@ -397,30 +399,31 @@ TEST_F(StoreTest, ReadFlagsCorruptFilesInGoShapedWay) {
     auto r = store_->Read(kUlidA);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Corrupt);
-    EXPECT_EQ(r.error().message.rfind(
-                  std::string("corrupt note file: ") + kUlidA + ": codec: parse:", 0),
-              0u);
+    EXPECT_EQ(
+        r.error().message.rfind(
+            std::string("corrupt note file: ") + kUlidA + ": codec: parse:", 0),
+        0u);
 
     // Valid document whose id field disagrees with the filename.
     Note mismatched = BaseNote(kUlidB);
-    WriteFile(dir_ / (std::string(kUlidA) + ".json"), SerializeNote(mismatched));
+    WriteFile(dir_ / (std::string(kUlidA) + ".json"),
+              SerializeNote(mismatched));
     r = store_->Read(kUlidA);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Corrupt);
-    EXPECT_EQ(r.error().message,
-              std::string("corrupt note file: ") + kUlidA +
-                  ": id field is \"" + kUlidB + "\"");
+    EXPECT_EQ(r.error().message, std::string("corrupt note file: ") + kUlidA +
+                                     ": id field is \"" + kUlidB + "\"");
 
     // Schema-violating value (priority outside -20..19).
-    Note bad_priority = BaseNote(kUlidA);
+    Note bad_priority     = BaseNote(kUlidA);
     bad_priority.priority = 99;
-    WriteFile(dir_ / (std::string(kUlidA) + ".json"), SerializeNote(bad_priority));
+    WriteFile(dir_ / (std::string(kUlidA) + ".json"),
+              SerializeNote(bad_priority));
     r = store_->Read(kUlidA);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Corrupt);
-    EXPECT_EQ(r.error().message,
-              std::string("corrupt note file: ") + kUlidA +
-                  ": priority 99 outside -20..19");
+    EXPECT_EQ(r.error().message, std::string("corrupt note file: ") + kUlidA +
+                                     ": priority 99 outside -20..19");
 }
 
 TEST_F(StoreTest, AllReturnsSortedNotesAndCollectsPerFileErrors) {
@@ -480,7 +483,7 @@ TEST_F(StoreTest, RecordingDoublesCaptureThePersistContract) {
 // the happy-path doubles cannot observe — the "index upsert: " wrap, the
 // error propagation, and the audio rollback removes.
 class FaultIndex final : public Index {
-  public:
+   public:
     std::expected<void, StoreError> Upsert(const domain::Note&) override {
         return std::unexpected(StoreError{StoreErrorKind::Io, "simulated"});
     }
@@ -496,9 +499,9 @@ TEST_F(StoreTest, PersistFailureWrapsPropagatesAndRollsBackAudio) {
     failing.SetClock(FakeInstant);
 
     CreateRequest req;
-    req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.source_kind    = "audio";
+    req.audio          = Bytes("payload");
+    req.audio_ext      = "m4a";
     const auto created = failing.Create(req);
     ASSERT_FALSE(created.has_value());
     // The wrap mirrors store.go:674's "index upsert: %w".
@@ -516,7 +519,7 @@ TEST_F(StoreTest, PersistFailureWrapsPropagatesAndRollsBackAudio) {
 
 TEST_F(StoreTest, ConcurrentCreatesStayDistinctAndReadable) {
     ASSERT_TRUE(store_->Init().has_value());
-    constexpr int kThreads = 8;
+    constexpr int kThreads   = 8;
     constexpr int kPerThread = 5;
     std::vector<std::thread> pool;
     std::vector<std::vector<std::string>> per_thread(kThreads);
@@ -534,11 +537,13 @@ TEST_F(StoreTest, ConcurrentCreatesStayDistinctAndReadable) {
             }
         });
     }
-    for (auto& th : pool) th.join();
+    for (auto& th : pool)
+        th.join();
 
     std::set<std::string> all_ids;
     for (auto& ids : per_thread) {
-        for (const auto& id : ids) all_ids.insert(id);
+        for (const auto& id : ids)
+            all_ids.insert(id);
     }
     EXPECT_EQ(all_ids.size(), static_cast<std::size_t>(kThreads * kPerThread));
     for (const auto& id : all_ids) {
@@ -552,7 +557,7 @@ TEST_F(StoreTest, RemindAtTruncatesToWholeSeconds) {
     ASSERT_TRUE(store_->Init().has_value());
     auto req = TextReq("remind me");
     // Fake now + 500ms == 15:30:45.289Z; truncation floors to 15:30:45Z.
-    req.remind_at = FakeInstant() + std::chrono::milliseconds(500);
+    req.remind_at      = FakeInstant() + std::chrono::milliseconds(500);
     const auto created = store_->Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
@@ -569,12 +574,13 @@ TEST_F(StoreTest, RemindAtTruncatesToWholeSeconds) {
 // stamp rather than measuring elapsed time.
 // ---------------------------------------------------------------------------
 
-TEST_F(StoreTest, AppendTextAddsEntryResetProcessingToEmbedPendingAndPinsCommitContract) {
+TEST_F(StoreTest,
+       AppendTextAddsEntryResetProcessingToEmbedPendingAndPinsCommitContract) {
     ASSERT_TRUE(store_->Init().has_value());
     const auto seed = store_->Create(TextReq("seed"));
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    int wakes = 0;
+    int wakes            = 0;
     store_->SetWorkerWake([&wakes] { ++wakes; });
 
     const auto appended = store_->AppendText(id, "second");
@@ -629,8 +635,7 @@ TEST_F(StoreTest, AppendTextGateOrderBlankTextBeatsMissingNote) {
     const auto seed = store_->Create(TextReq("seed"));
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const auto nbsp = store_->AppendText(seed->id, "\xc2\xa0\xc2\xa0");
-    ASSERT_TRUE(nbsp.has_value())
-        << (nbsp ? "" : nbsp.error().message);
+    ASSERT_TRUE(nbsp.has_value()) << (nbsp ? "" : nbsp.error().message);
     EXPECT_EQ(nbsp->entries.size(), 2u);
 }
 
@@ -639,8 +644,8 @@ TEST_F(StoreTest, AppendTextBlockedWhileTranscriptionPending) {
     // An audio note boots at transcribe/pending (store.go FirstStep).
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("voice memo");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("voice memo");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -661,13 +666,12 @@ TEST_F(StoreTest, AppendTextBlockedWhileTranscriptionPending) {
     // Flip the file to embed/pending by hand; appends unblock.
     auto on_disk = DeserializeNote(ReadFile(dir_ / (id + ".json")));
     ASSERT_TRUE(on_disk.has_value()) << on_disk.error();
-    on_disk->processing.step = std::string(domain::StepEmbed);
+    on_disk->processing.step   = std::string(domain::StepEmbed);
     on_disk->processing.status = std::string(domain::StatusPending);
     WriteFile(dir_ / (id + ".json"), SerializeNote(*on_disk));
 
     const auto after = store_->AppendText(id, "now it works");
-    ASSERT_TRUE(after.has_value())
-        << (after ? "" : after.error().message);
+    ASSERT_TRUE(after.has_value()) << (after ? "" : after.error().message);
     // The audio note had no entries; the first append takes id 1.
     ASSERT_EQ(after->entries.size(), 1u);
     EXPECT_EQ(after->entries[0].id, 1);
@@ -679,7 +683,8 @@ TEST_F(StoreTest, AppendTextOnUnknownIdSurfacesReadErrors) {
     const auto missing = store_->AppendText(kUlidA, "ghost");
     ASSERT_FALSE(missing.has_value());
     EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
-    EXPECT_EQ(missing.error().message, "note not found: " + std::string(kUlidA));
+    EXPECT_EQ(missing.error().message,
+              "note not found: " + std::string(kUlidA));
     // A traversal attempt: Read's strict-ULID gate rejects it as
     // NotFound-with-the-standard-message, the same indistinguishable
     // posture Read pins (ReadRejectsTraversalIds, ruling 8).
@@ -695,8 +700,7 @@ TEST_F(StoreTest, AppendAudioWritesNextNumberedBufferReEntersTranscribe) {
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
 
-    const auto appended =
-        store_->AppendAudio(id, Bytes("voice memo"), "m4a");
+    const auto appended = store_->AppendAudio(id, Bytes("voice memo"), "m4a");
     ASSERT_TRUE(appended.has_value())
         << (appended ? "" : appended.error().message);
     const Note& n = *appended;
@@ -738,8 +742,7 @@ TEST_F(StoreTest, AppendAudioNumbersAfterExistingBuffers) {
     WriteFile(dir_ / (id + ".junk.m4a"), "junk");
     EXPECT_TRUE(fs::create_directory(dir_ / (id + ".5.m4a")));
 
-    const auto appended =
-        store_->AppendAudio(id, Bytes("four"), "m4a");
+    const auto appended = store_->AppendAudio(id, Bytes("four"), "m4a");
     ASSERT_TRUE(appended.has_value())
         << (appended ? "" : appended.error().message);
     EXPECT_TRUE(fs::exists(dir_ / (id + ".4.m4a")));
@@ -765,8 +768,7 @@ TEST_F(StoreTest, NextBufferMirrorsGoAtoiAndDirentSemantics) {
     fs::create_symlink(target, dir_ / (id + ".20.m4a"), slec);
     EXPECT_FALSE(slec) << slec.message();
 
-    const auto appended =
-        store_->AppendAudio(id, Bytes("twenty-one"), "m4a");
+    const auto appended = store_->AppendAudio(id, Bytes("twenty-one"), "m4a");
     ASSERT_TRUE(appended.has_value())
         << (appended ? "" : appended.error().message);
     EXPECT_TRUE(fs::exists(dir_ / (id + ".21.m4a")));
@@ -808,8 +810,7 @@ TEST_F(StoreTest, AppendAudioPersistFailureRemovesBufferButLeavesJsonModified) {
     Store failing(dir_, vcs_, faulty);
     failing.SetClock(FakeInstant);
 
-    const auto appended =
-        failing.AppendAudio(id, Bytes(" doomed "), "m4a");
+    const auto appended = failing.AppendAudio(id, Bytes(" doomed "), "m4a");
     ASSERT_FALSE(appended.has_value());
     // The wrap mirrors store.go:674's "index upsert: %w", kind preserved.
     EXPECT_EQ(appended.error().message, "index upsert: simulated");
@@ -864,8 +865,7 @@ TEST_F(StoreTest, NextBufferIgnoresUnrepresentableMiddles) {
     WriteFile(dir_ / (id + ".-9223372036854775808.m4a"), "min");
     WriteFile(dir_ / (id + ".99999999999999999999.m4a"), "big");
 
-    const auto appended =
-        store_->AppendAudio(id, Bytes("one"), "m4a");
+    const auto appended = store_->AppendAudio(id, Bytes("one"), "m4a");
     ASSERT_TRUE(appended.has_value())
         << (appended ? "" : appended.error().message);
     EXPECT_TRUE(fs::exists(dir_ / (id + ".1.m4a")));
@@ -882,8 +882,7 @@ TEST_F(StoreTest, NextBufferWrapsPastMaxInt64LikeGo) {
     // mirror wraps deliberately (no signed-overflow UB) to the same name.
     WriteFile(dir_ / (id + ".9223372036854775807.m4a"), "max");
 
-    const auto appended =
-        store_->AppendAudio(id, Bytes("wrapped"), "m4a");
+    const auto appended = store_->AppendAudio(id, Bytes("wrapped"), "m4a");
     ASSERT_TRUE(appended.has_value())
         << (appended ? "" : appended.error().message);
     EXPECT_TRUE(fs::exists(dir_ / (id + ".-9223372036854775808.m4a")));
@@ -895,15 +894,15 @@ TEST_F(StoreTest, AppendTextBlockedWhileTranscriptionRunning) {
     // (store.go:790-791); pin the running branch.
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("voice memo");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("voice memo");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
 
     auto on_disk = DeserializeNote(ReadFile(dir_ / (id + ".json")));
     ASSERT_TRUE(on_disk.has_value()) << on_disk.error();
-    on_disk->processing.step = std::string(domain::StepTranscribe);
+    on_disk->processing.step   = std::string(domain::StepTranscribe);
     on_disk->processing.status = std::string(domain::StatusRunning);
     WriteFile(dir_ / (id + ".json"), SerializeNote(*on_disk));
 
@@ -948,7 +947,7 @@ TEST_F(StoreTest, EditAppliesPatchBumpsModifiedAndCommitsEditMessage) {
     const auto seed = store_->Create(TextReq("seed"));
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    int wakes = 0;
+    int wakes            = 0;
     store_->SetWorkerWake([&wakes] { ++wakes; });
 
     // Step the clock so "modified bumped" is a real discriminator, not a
@@ -957,10 +956,9 @@ TEST_F(StoreTest, EditAppliesPatchBumpsModifiedAndCommitsEditMessage) {
     store_->SetClock([stepped] { return stepped; });
 
     Patch p;
-    p.priority = 5;
+    p.priority        = 5;
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     const Note& n = *edited;
 
     EXPECT_EQ(n.priority, 5);
@@ -990,9 +988,8 @@ TEST_F(StoreTest, EditStaleReturnsTheCurrentNoteAlongsideTheError) {
 
     // A base_modified one second older than the note's stamp: stale.
     Patch p;
-    p.priority = 5;
-    const auto stale =
-        store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
+    p.priority       = 5;
+    const auto stale = store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
     ASSERT_FALSE(stale.has_value());
     EXPECT_EQ(stale.error().kind, StoreErrorKind::Stale);
     EXPECT_EQ(stale.error().message, "base_modified mismatch");
@@ -1019,10 +1016,9 @@ TEST_F(StoreTest, EditStateChangeBumpsStateChangedAtAndUsesStateMessage) {
     store_->SetClock([stepped] { return stepped; });
 
     Patch p;
-    p.state = "in_progress";
+    p.state           = "in_progress";
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     EXPECT_EQ(edited->state, "in_progress");
     EXPECT_EQ(edited->state_changed_at, stepped)
         << "a REAL state change must bump state_changed_at";
@@ -1047,11 +1043,10 @@ TEST_F(StoreTest, EditSameStateKeepsStampAndEditMessage) {
     store_->SetClock([stepped] { return stepped; });
 
     Patch p;
-    p.state = "inbox";
-    p.priority = 3;
+    p.state           = "inbox";
+    p.priority        = 3;
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     EXPECT_EQ(edited->state_changed_at, seed->state_changed_at);
     EXPECT_EQ(edited->modified, stepped);
     EXPECT_EQ(edited->priority, 3);
@@ -1066,7 +1061,7 @@ TEST_F(StoreTest, EditInvalidStateRejected) {
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
 
     Patch p;
-    p.state = "bogus";
+    p.state      = "bogus";
     const auto r = store_->Edit(seed->id, p, FakeNow());
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
@@ -1084,10 +1079,9 @@ TEST_F(StoreTest, EditTagsReplaceTheWholeListAndGateEachTag) {
 
     // Replacement semantics: the full list as sent (DESIGN.md 5.7).
     Patch p;
-    p.tags = std::vector<domain::Tag>{{"urgent", "human"}};
+    p.tags            = std::vector<domain::Tag>{{"urgent", "human"}};
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     ASSERT_EQ(edited->tags.size(), 1u);
     EXPECT_EQ(edited->tags[0].name, "urgent");
     EXPECT_EQ(edited->tags[0].by, "human");
@@ -1095,7 +1089,7 @@ TEST_F(StoreTest, EditTagsReplaceTheWholeListAndGateEachTag) {
     // Per-tag gates BEFORE replacement; the message is Go's %+v struct
     // format (store.go:330): raw field values, no quoting.
     Patch bad_by;
-    bad_by.tags = std::vector<domain::Tag>{{"x", "robot"}};
+    bad_by.tags   = std::vector<domain::Tag>{{"x", "robot"}};
     const auto r1 = store_->Edit(id, bad_by, FakeNow());
     ASSERT_FALSE(r1.has_value());
     EXPECT_EQ(r1.error().kind, StoreErrorKind::Validation);
@@ -1103,14 +1097,14 @@ TEST_F(StoreTest, EditTagsReplaceTheWholeListAndGateEachTag) {
 
     Patch empty_name;
     empty_name.tags = std::vector<domain::Tag>{{"", "human"}};
-    const auto r2 = store_->Edit(id, empty_name, FakeNow());
+    const auto r2   = store_->Edit(id, empty_name, FakeNow());
     ASSERT_FALSE(r2.has_value());
     EXPECT_EQ(r2.error().message, "invalid tag {Name: By:human}");
 
     // Hostile characters pass through RAW (probe-verified %+v parity):
     // spaces, braces and tabs are neither quoted nor escaped.
     Patch hostile;
-    hostile.tags = std::vector<domain::Tag>{{"a b}c{d", "x\ty"}};
+    hostile.tags  = std::vector<domain::Tag>{{"a b}c{d", "x\ty"}};
     const auto rh = store_->Edit(id, hostile, FakeNow());
     ASSERT_FALSE(rh.has_value());
     EXPECT_EQ(rh.error().message, "invalid tag {Name:a b}c{d By:x\ty}");
@@ -1128,13 +1122,13 @@ TEST_F(StoreTest, EditPriorityOutsideRangeRejected) {
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
 
     Patch hi;
-    hi.priority = 20;
+    hi.priority   = 20;
     const auto r1 = store_->Edit(seed->id, hi, FakeNow());
     ASSERT_FALSE(r1.has_value());
     EXPECT_EQ(r1.error().message, "priority 20 outside -20..19");
 
     Patch lo;
-    lo.priority = -21;
+    lo.priority   = -21;
     const auto r2 = store_->Edit(seed->id, lo, FakeNow());
     ASSERT_FALSE(r2.has_value());
     EXPECT_EQ(r2.error().message, "priority -21 outside -20..19");
@@ -1143,8 +1137,8 @@ TEST_F(StoreTest, EditPriorityOutsideRangeRejected) {
 
 TEST_F(StoreTest, EditSetRemindAtSetsAndClears) {
     ASSERT_TRUE(store_->Init().has_value());
-    auto req = TextReq("remind me");
-    req.remind_at = FakeInstant() + std::chrono::milliseconds(500);
+    auto req        = TextReq("remind me");
+    req.remind_at   = FakeInstant() + std::chrono::milliseconds(500);
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -1152,10 +1146,9 @@ TEST_F(StoreTest, EditSetRemindAtSetsAndClears) {
     // Set with a new value: truncated to whole seconds.
     Patch set_p;
     set_p.set_remind_at = true;
-    set_p.remind_at = FakeNow() + std::chrono::seconds(3600);
-    const auto set_ed = store_->Edit(id, set_p, FakeNow());
-    ASSERT_TRUE(set_ed.has_value())
-        << (set_ed ? "" : set_ed.error().message);
+    set_p.remind_at     = FakeNow() + std::chrono::seconds(3600);
+    const auto set_ed   = store_->Edit(id, set_p, FakeNow());
+    ASSERT_TRUE(set_ed.has_value()) << (set_ed ? "" : set_ed.error().message);
     ASSERT_TRUE(set_ed->remind_at.has_value());
     EXPECT_EQ(*set_ed->remind_at, FakeNow() + std::chrono::seconds(3600));
 
@@ -1164,8 +1157,7 @@ TEST_F(StoreTest, EditSetRemindAtSetsAndClears) {
     Patch clr;
     clr.set_remind_at = true;
     const auto clr_ed = store_->Edit(id, clr, FakeNow());
-    ASSERT_TRUE(clr_ed.has_value())
-        << (clr_ed ? "" : clr_ed.error().message);
+    ASSERT_TRUE(clr_ed.has_value()) << (clr_ed ? "" : clr_ed.error().message);
     EXPECT_FALSE(clr_ed->remind_at.has_value());
     const std::string file = ReadFile(dir_ / (id + ".json"));
     EXPECT_NE(file.find("\"remind_at\": null"), std::string::npos);
@@ -1173,15 +1165,15 @@ TEST_F(StoreTest, EditSetRemindAtSetsAndClears) {
     // The defer twin (store.go:347-349): set with a value, then clear.
     Patch dset;
     dset.set_defer_until = true;
-    dset.defer_until = FakeNow() + std::chrono::seconds(7200);
-    const auto d1 = store_->Edit(id, dset, FakeNow());
+    dset.defer_until     = FakeNow() + std::chrono::seconds(7200);
+    const auto d1        = store_->Edit(id, dset, FakeNow());
     ASSERT_TRUE(d1.has_value()) << (d1 ? "" : d1.error().message);
     ASSERT_TRUE(d1->defer_until.has_value());
     EXPECT_EQ(*d1->defer_until, FakeNow() + std::chrono::seconds(7200));
 
     Patch dclr;
     dclr.set_defer_until = true;
-    const auto d2 = store_->Edit(id, dclr, FakeNow());
+    const auto d2        = store_->Edit(id, dclr, FakeNow());
     ASSERT_TRUE(d2.has_value()) << (d2 ? "" : d2.error().message);
     EXPECT_FALSE(d2->defer_until.has_value());
     const std::string file2 = ReadFile(dir_ / (id + ".json"));
@@ -1195,10 +1187,9 @@ TEST_F(StoreTest, EditEntryEditTextReplacementRehashes) {
     const std::string id = seed->id;
 
     Patch p;
-    p.entry_edit = EntryEdit{1, "replaced"};
+    p.entry_edit      = EntryEdit{1, "replaced"};
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     ASSERT_EQ(edited->entries.size(), 1u);
     EXPECT_EQ(edited->entries[0].text, "replaced");
     // The hash recomputes over the entries (store.go:362).
@@ -1227,8 +1218,8 @@ TEST_F(StoreTest, EditEntryEditBlockedWhileTranscribing) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("voice memo");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("voice memo");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -1246,7 +1237,7 @@ TEST_F(StoreTest, EditEntryEditBlockedWhileTranscribing) {
     // Without the entry-edit engagement, the same note edits freely.
     Patch plain;
     plain.priority = 2;
-    const auto ok = store_->Edit(id, plain, FakeNow());
+    const auto ok  = store_->Edit(id, plain, FakeNow());
     ASSERT_TRUE(ok.has_value()) << (ok ? "" : ok.error().message);
 }
 
@@ -1264,15 +1255,13 @@ TEST_F(StoreTest, EditSamplesTheClockTwiceAtGoPoints) {
     // and POINTS: sample 1 lands on state_changed_at, sample 2 on
     // modified, and the two differ.
     int calls = 0;
-    store_->SetClock([&calls] {
-        return FakeNow() + std::chrono::seconds(++calls);
-    });
+    store_->SetClock(
+        [&calls] { return FakeNow() + std::chrono::seconds(++calls); });
 
     Patch p;
-    p.state = "in_progress";
+    p.state           = "in_progress";
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
 
     EXPECT_EQ(edited->state_changed_at, FakeNow() + std::chrono::seconds(1))
         << "state_changed_at must carry the FIRST sample";
@@ -1287,8 +1276,8 @@ TEST_F(StoreTest, EditEmptyTagListPersistsEmptyArray) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "text";
-    req.text = "seed";
-    req.tags = std::vector<domain::Tag>{{"urgent", "human"}};
+    req.text        = "seed";
+    req.tags        = std::vector<domain::Tag>{{"urgent", "human"}};
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -1296,10 +1285,9 @@ TEST_F(StoreTest, EditEmptyTagListPersistsEmptyArray) {
     // Replacing the tags with the EMPTY list is a real change (not a
     // no-op): the file must carry "tags": [] afterwards.
     Patch p;
-    p.tags = std::vector<domain::Tag>{};
+    p.tags            = std::vector<domain::Tag>{};
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     EXPECT_TRUE(edited->tags.empty());
     const std::string file = ReadFile(dir_ / (id + ".json"));
     EXPECT_NE(file.find("\"tags\": []"), std::string::npos);
@@ -1315,7 +1303,7 @@ TEST_F(StoreTest, EditTagsNullHandMadeFileNoOpsPerDisclosure) {
     // Hand-make the invariant-violating file (disclosed corner 1):
     // "tags": [...] becomes "tags": null.
     std::string file = ReadFile(dir_ / (id + ".json"));
-    const auto pos = file.find("\"tags\": [");
+    const auto pos   = file.find("\"tags\": [");
     ASSERT_NE(pos, std::string::npos);
     const auto close = file.find(']', pos);
     ASSERT_NE(close, std::string::npos);
@@ -1332,7 +1320,7 @@ TEST_F(StoreTest, EditTagsNullHandMadeFileNoOpsPerDisclosure) {
     // persist (its decoder keeps the nil slice and its string-level
     // comparison sees null != []). The file stays untouched.
     Patch p;
-    p.tags = std::vector<domain::Tag>{};
+    p.tags       = std::vector<domain::Tag>{};
     const auto r = store_->Edit(id, p, FakeNow());
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_EQ(vcs_.Commits().size(), 1u);
@@ -1349,16 +1337,14 @@ TEST_F(StoreTest, EditSameStateSamplesClockOnce) {
     // inside the inequality branch), so a counting clock must see
     // EXACTLY ONE read: the modified stamp.
     int calls = 0;
-    store_->SetClock([&calls] {
-        return FakeNow() + std::chrono::seconds(++calls);
-    });
+    store_->SetClock(
+        [&calls] { return FakeNow() + std::chrono::seconds(++calls); });
 
     Patch p;
-    p.state = "inbox";  // same as the seed's state
-    p.priority = 3;
+    p.state           = "inbox";  // same as the seed's state
+    p.priority        = 3;
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     EXPECT_EQ(calls, 1) << "same-state patch must sample the clock once";
     EXPECT_EQ(edited->modified, FakeNow() + std::chrono::seconds(1));
     EXPECT_EQ(edited->state_changed_at, seed->state_changed_at);
@@ -1375,7 +1361,7 @@ TEST_F(StoreTest, EditPersistFailurePropagatesWithoutRollback) {
     failing.SetClock(FakeInstant);
 
     Patch p;
-    p.priority = 5;
+    p.priority   = 5;
     const auto r = failing.Edit(id, p, FakeNow());
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().message, "index upsert: simulated");
@@ -1393,8 +1379,8 @@ TEST_F(StoreTest, EditStaleWinsOverTranscriptionGate) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("voice memo");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("voice memo");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -1404,8 +1390,7 @@ TEST_F(StoreTest, EditStaleWinsOverTranscriptionGate) {
     // result is Stale with the note carrier, not PendingTranscription.
     Patch p;
     p.entry_edit = EntryEdit{1, "x"};
-    const auto r =
-        store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
+    const auto r = store_->Edit(id, p, FakeNow() - std::chrono::seconds(1));
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Stale);
     EXPECT_EQ(r.error().message, "base_modified mismatch");
@@ -1424,11 +1409,10 @@ TEST_F(StoreTest, EditCombinedStateChangeAndEntryEditUsesStateMessage) {
 
     // A combined patch: state change AND entry edit in one call.
     Patch p;
-    p.state = "in_progress";
-    p.entry_edit = EntryEdit{1, "combined"};
+    p.state           = "in_progress";
+    p.entry_edit      = EntryEdit{1, "combined"};
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
     EXPECT_EQ(edited->state, "in_progress");
     EXPECT_EQ(edited->state_changed_at, stepped);
     ASSERT_EQ(edited->entries.size(), 1u);
@@ -1448,7 +1432,7 @@ TEST_F(StoreTest, EditNoOpSkipsPersistEntirely) {
     const auto seed = store_->Create(TextReq("seed"));
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    int wakes = 0;
+    int wakes            = 0;
     store_->SetWorkerWake([&wakes] { ++wakes; });
     const std::string before = ReadFile(dir_ / (id + ".json"));
 
@@ -1460,7 +1444,7 @@ TEST_F(StoreTest, EditNoOpSkipsPersistEntirely) {
     const auto stepped = FakeNow() + std::chrono::seconds(1);
     store_->SetClock([stepped] { return stepped; });
     Patch p;
-    p.priority = 0;
+    p.priority   = 0;
     const auto r = store_->Edit(id, p, FakeNow());
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_EQ(r->modified, seed->modified);
@@ -1482,7 +1466,7 @@ TEST_F(StoreTest, EditNoOpSkipsPersistEntirely) {
 TEST_F(StoreTest, EditOnUnknownIdSurfacesReadErrors) {
     ASSERT_TRUE(store_->Init().has_value());
     Patch p;
-    p.priority = 1;
+    p.priority         = 1;
     const auto missing = store_->Edit(kUlidA, p, FakeNow());
     ASSERT_FALSE(missing.has_value());
     EXPECT_EQ(missing.error().kind, StoreErrorKind::NotFound);
@@ -1500,13 +1484,13 @@ TEST_F(StoreTest, EditOnUnknownIdSurfacesReadErrors) {
 // propagation, the only Vcs failure surface Delete exercises. Records the
 // attempted commit so the test can assert what WAS asked for.
 class FaultVcs final : public Vcs {
-  public:
+   public:
     std::expected<void, StoreError> Init() override { return {}; }
     std::expected<void, StoreError> CommitPaths(
         const std::vector<std::string>& paths,
         const std::string& message) override {
         ++commits_;
-        last_paths_ = paths;
+        last_paths_   = paths;
         last_message_ = message;
         return std::unexpected(StoreError{StoreErrorKind::Io, "boom"});
     }
@@ -1514,7 +1498,7 @@ class FaultVcs final : public Vcs {
     const std::vector<std::string>& LastPaths() const { return last_paths_; }
     const std::string& LastMessage() const { return last_message_; }
 
-  private:
+   private:
     int commits_ = 0;
     std::vector<std::string> last_paths_;
     std::string last_message_;
@@ -1523,9 +1507,9 @@ class FaultVcs final : public Vcs {
 TEST_F(StoreTest, DeleteMovesJsonAndBuffersToTrashAndCommitsAlternatingPairs) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
-    req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.source_kind    = "audio";
+    req.audio          = Bytes("payload");
+    req.audio_ext      = "m4a";
     const auto created = store_->Create(req);
     ASSERT_TRUE(created.has_value())
         << (created ? "" : created.error().message);
@@ -1560,10 +1544,9 @@ TEST_F(StoreTest, DeleteMovesJsonAndBuffersToTrashAndCommitsAlternatingPairs) {
     const auto commits = vcs_.Commits();
     ASSERT_EQ(commits.size(), 2u);  // the add-note commit plus the delete
     EXPECT_EQ(commits[1].message, "delete " + id);
-    EXPECT_EQ(commits[1].paths,
-              (std::vector<std::string>{
-                  id + ".json", ".trash/" + id + ".json",
-                  id + ".1.m4a", ".trash/" + id + ".1.m4a"}));
+    EXPECT_EQ(commits[1].paths, (std::vector<std::string>{
+                                    id + ".json", ".trash/" + id + ".json",
+                                    id + ".1.m4a", ".trash/" + id + ".1.m4a"}));
 }
 
 TEST_F(StoreTest, DeleteTextNoteCommitsJsonPairOnly) {
@@ -1579,9 +1562,8 @@ TEST_F(StoreTest, DeleteTextNoteCommitsJsonPairOnly) {
     const auto commits = vcs_.Commits();
     ASSERT_EQ(commits.size(), 2u);
     EXPECT_EQ(commits[1].message, "delete " + id);
-    EXPECT_EQ(commits[1].paths,
-              (std::vector<std::string>{
-                  id + ".json", ".trash/" + id + ".json"}));
+    EXPECT_EQ(commits[1].paths, (std::vector<std::string>{
+                                    id + ".json", ".trash/" + id + ".json"}));
     EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
 }
 
@@ -1632,11 +1614,10 @@ TEST_F(StoreTest, DeleteEnumeratesInSortedOrderKeepingJsonSeedFirst) {
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     const auto commits = vcs_.Commits();
     ASSERT_EQ(commits.size(), 2u);
-    EXPECT_EQ(commits[1].paths,
-              (std::vector<std::string>{
-                  id + ".json", ".trash/" + id + ".json",
-                  id + ".10.m4a", ".trash/" + id + ".10.m4a",
-                  id + ".2.m4a", ".trash/" + id + ".2.m4a"}));
+    EXPECT_EQ(commits[1].paths, (std::vector<std::string>{
+                                    id + ".json", ".trash/" + id + ".json",
+                                    id + ".10.m4a", ".trash/" + id + ".10.m4a",
+                                    id + ".2.m4a", ".trash/" + id + ".2.m4a"}));
 }
 
 TEST_F(StoreTest, DeleteUnknownOrMalformedIdsSurfaceReadErrors) {
@@ -1738,9 +1719,8 @@ TEST_F(StoreTest, DeleteCommitFailurePropagatesVerbatim) {
     EXPECT_EQ(idx_.Removals(), std::vector<std::string>({id}));
     EXPECT_EQ(faulty.Calls(), 1);
     EXPECT_EQ(faulty.LastMessage(), "delete " + id);
-    EXPECT_EQ(faulty.LastPaths(),
-              (std::vector<std::string>{
-                  id + ".json", ".trash/" + id + ".json"}));
+    EXPECT_EQ(faulty.LastPaths(), (std::vector<std::string>{
+                                      id + ".json", ".trash/" + id + ".json"}));
 }
 
 TEST_F(StoreTest, DeleteRecreatesMissingTrashPrivately) {
@@ -1761,13 +1741,11 @@ TEST_F(StoreTest, DeleteRecreatesMissingTrashPrivately) {
     const auto st = fs::status(dir_ / ".trash");
     ASSERT_TRUE(fs::is_directory(st));
     EXPECT_EQ((st.permissions() & fs::perms::owner_all), fs::perms::owner_all);
-    EXPECT_EQ((st.permissions() & (fs::perms::group_read |
-                                   fs::perms::group_write |
-                                   fs::perms::group_exec |
-                                   fs::perms::others_read |
-                                   fs::perms::others_write |
-                                   fs::perms::others_exec)),
-              fs::perms::none);
+    EXPECT_EQ(
+        (st.permissions() & (fs::perms::group_read | fs::perms::group_write |
+                             fs::perms::group_exec | fs::perms::others_read |
+                             fs::perms::others_write | fs::perms::others_exec)),
+        fs::perms::none);
     EXPECT_TRUE(fs::exists(dir_ / ".trash" / (id + ".json")));
 }
 
@@ -1780,10 +1758,9 @@ TEST_F(StoreTest, DeleteHasNoStateGate) {
     // Archive the note first: Delete gates on NOTHING but readability
     // (store.go:389-393 is Read then straight to the moves).
     Patch p;
-    p.state = "archived";
+    p.state           = "archived";
     const auto edited = store_->Edit(id, p, FakeNow());
-    ASSERT_TRUE(edited.has_value())
-        << (edited ? "" : edited.error().message);
+    ASSERT_TRUE(edited.has_value()) << (edited ? "" : edited.error().message);
 
     const auto r = store_->Delete(id);
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
@@ -1804,8 +1781,8 @@ TEST_F(StoreTest, DeleteMovesPrefixSymlinkToDirectoryLikeGoTree) {
     // under a dot-prefixed name so enumeration never sees it.
     fs::create_directory(dir_ / ".target");
     std::error_code lec;
-    fs::create_directory_symlink(dir_ / ".target",
-                                 dir_ / (id + ".symdir"), lec);
+    fs::create_directory_symlink(dir_ / ".target", dir_ / (id + ".symdir"),
+                                 lec);
     ASSERT_FALSE(lec);
 
     const auto r = store_->Delete(id);
@@ -1821,10 +1798,10 @@ TEST_F(StoreTest, DeleteMovesPrefixSymlinkToDirectoryLikeGoTree) {
         << "the symlink TARGET must stay put";
     const auto commits = vcs_.Commits();
     ASSERT_EQ(commits.size(), 2u);
-    EXPECT_EQ(commits[1].paths,
-              (std::vector<std::string>{
-                  id + ".json", ".trash/" + id + ".json",
-                  id + ".symdir", ".trash/" + id + ".symdir"}));
+    EXPECT_EQ(
+        commits[1].paths,
+        (std::vector<std::string>{id + ".json", ".trash/" + id + ".json",
+                                  id + ".symdir", ".trash/" + id + ".symdir"}));
 }
 
 // --- Worker transitions (slice 2.6, store.go:429-513) ------------------------
@@ -1842,7 +1819,7 @@ TEST_F(StoreTest, ClaimFlipsPendingToRunningWithoutCommitOrWake) {
     // Step the clock so "modified did not move" discriminates, and make
     // the clock COUNTING: Claim samples NO clock at all (store.go:429-443
     // never calls s.Now()).
-    int clock_calls = 0;
+    int clock_calls    = 0;
     const auto stepped = FakeNow() + std::chrono::seconds(1);
     store_->SetClock([&clock_calls, stepped] {
         ++clock_calls;
@@ -1856,10 +1833,8 @@ TEST_F(StoreTest, ClaimFlipsPendingToRunningWithoutCommitOrWake) {
         << (claimed ? "" : claimed.error().message);
     EXPECT_EQ(clock_calls, 0) << "Claim must not sample the clock";
     EXPECT_EQ(wakes, 0) << "Claim must not fire the wake hook";
-    EXPECT_EQ(claimed->processing.status,
-              std::string(domain::StatusRunning));
-    EXPECT_EQ(claimed->processing.step,
-              std::string(domain::StepTag))
+    EXPECT_EQ(claimed->processing.status, std::string(domain::StatusRunning));
+    EXPECT_EQ(claimed->processing.step, std::string(domain::StepTag))
         << "Claim flips STATUS only, the step stays";
     EXPECT_EQ(claimed->modified, seed->modified)
         << "Claim does not stamp modified";
@@ -1880,8 +1855,7 @@ TEST_F(StoreTest, ClaimRequiresPendingStatus) {
     const std::string id = seed->id;
 
     const auto first = store_->Claim(id);
-    ASSERT_TRUE(first.has_value())
-        << (first ? "" : first.error().message);
+    ASSERT_TRUE(first.has_value()) << (first ? "" : first.error().message);
 
     // Second claim: only a PENDING note can be claimed (store.go:434-436),
     // which serializes claims per note. The %q-quoted status mirrors
@@ -1932,8 +1906,8 @@ TEST_F(StoreTest, CompleteStepAdvancesChainResetsBookkeepingAndCommits) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -1945,11 +1919,10 @@ TEST_F(StoreTest, CompleteStepAdvancesChainResetsBookkeepingAndCommits) {
     const auto claimed = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
-    const auto failed = store_->FailStep(
-        id, "transcribe", 2, FakeInstant() + std::chrono::hours(24),
-        "whisper died");
-    ASSERT_TRUE(failed.has_value())
-        << (failed ? "" : failed.error().message);
+    const auto failed = store_->FailStep(id, "transcribe", 2,
+                                         FakeInstant() + std::chrono::hours(24),
+                                         "whisper died");
+    ASSERT_TRUE(failed.has_value()) << (failed ? "" : failed.error().message);
     ASSERT_EQ(failed->processing.retry_count, 2);
     const auto reclamed = store_->Claim(id);
     ASSERT_TRUE(reclamed.has_value())
@@ -1960,7 +1933,7 @@ TEST_F(StoreTest, CompleteStepAdvancesChainResetsBookkeepingAndCommits) {
     // CompleteStep samples the clock EXACTLY ONCE (the modified stamp,
     // store.go:460) and fires the wake hook (store.go:473 passes
     // wake=true).
-    int clock_calls = 0;
+    int clock_calls    = 0;
     const auto stepped = FakeNow() + std::chrono::seconds(3);
     store_->SetClock([&clock_calls, stepped] {
         ++clock_calls;
@@ -1980,13 +1953,11 @@ TEST_F(StoreTest, CompleteStepAdvancesChainResetsBookkeepingAndCommits) {
             n.priority = 7;
         },
         "transcribe " + id);
-    ASSERT_TRUE(done.has_value())
-        << (done ? "" : done.error().message);
+    ASSERT_TRUE(done.has_value()) << (done ? "" : done.error().message);
 
     // Chain advance: audio transcribe -> tag, back to pending.
     EXPECT_EQ(done->processing.step, std::string(domain::StepTag));
-    EXPECT_EQ(done->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(done->processing.status, std::string(domain::StatusPending));
     // Bookkeeping reset (store.go:459 replaces the whole Processing).
     EXPECT_EQ(done->processing.retry_count, 0);
     EXPECT_FALSE(done->processing.next_retry_at.has_value());
@@ -2021,8 +1992,8 @@ TEST_F(StoreTest, CompleteStepGateMirrorsGoFormat) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2041,8 +2012,8 @@ TEST_F(StoreTest, CompleteStepGateMirrorsGoFormat) {
     const auto claimed = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
-    const auto wrong = store_->CompleteStep(
-        id, "tag", [](domain::Note&) {}, "transcribe x");
+    const auto wrong =
+        store_->CompleteStep(id, "tag", [](domain::Note&) {}, "transcribe x");
     ASSERT_FALSE(wrong.has_value());
     EXPECT_EQ(wrong.error().message,
               "processing step/status mismatch: want tag/running, "
@@ -2057,12 +2028,12 @@ TEST_F(StoreTest, CompleteStepValidateFailureBlocksPersist) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    const auto claimed = store_->Claim(id);
+    const auto claimed   = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
     const std::string before = ReadFile(dir_ / (id + ".json"));
@@ -2071,8 +2042,7 @@ TEST_F(StoreTest, CompleteStepValidateFailureBlocksPersist) {
     // apply and BEFORE persist, so nothing reaches the disk or the
     // index or the commit.
     const auto r = store_->CompleteStep(
-        id, "transcribe",
-        [](domain::Note& n) { n.state = "bogus"; },
+        id, "transcribe", [](domain::Note& n) { n.state = "bogus"; },
         "transcribe " + id);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
@@ -2086,12 +2056,12 @@ TEST_F(StoreTest, CompleteStepFillsOnlyMissingEntryStamps) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    const auto claimed = store_->Claim(id);
+    const auto claimed   = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
 
@@ -2105,15 +2075,12 @@ TEST_F(StoreTest, CompleteStepFillsOnlyMissingEntryStamps) {
             // filled with modified).
             n.entries.push_back(
                 domain::Entry{1, FakeInstant(), "text", "kept"});
-            n.entries.push_back(
-                domain::Entry{2, {}, "transcript", "filled"});
+            n.entries.push_back(domain::Entry{2, {}, "transcript", "filled"});
         },
         "transcribe " + id);
-    ASSERT_TRUE(done.has_value())
-        << (done ? "" : done.error().message);
+    ASSERT_TRUE(done.has_value()) << (done ? "" : done.error().message);
     ASSERT_EQ(done->entries.size(), 2u);
-    EXPECT_EQ(done->entries[0].ts, FakeInstant())
-        << "a set stamp must survive";
+    EXPECT_EQ(done->entries[0].ts, FakeInstant()) << "a set stamp must survive";
     EXPECT_EQ(done->entries[1].ts, stepped)
         << "a zero stamp must be filled with modified";
 }
@@ -2122,12 +2089,12 @@ TEST_F(StoreTest, FailStepWithNextRetryKeepsPendingTruncatesAndWakes) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    const auto claimed = store_->Claim(id);
+    const auto claimed   = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
 
@@ -2143,18 +2110,16 @@ TEST_F(StoreTest, FailStepWithNextRetryKeepsPendingTruncatesAndWakes) {
     // A FRACTIONAL nextRetry: truncTime (store.go:495) floors it to
     // whole seconds, and the note goes back to PENDING for retry.
     const auto frac = FakeInstant() + std::chrono::hours(24);
-    const auto r = store_->FailStep(id, "transcribe", 2, frac,
-                                    "whisper died");
+    const auto r = store_->FailStep(id, "transcribe", 2, frac, "whisper died");
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_EQ(clock_calls, 0) << "FailStep must not sample the clock";
     EXPECT_EQ(wakes, 1) << "FailStep FIRES the wake hook (store.go:502)";
-    EXPECT_EQ(r->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(r->processing.status, std::string(domain::StatusPending));
     EXPECT_EQ(r->processing.retry_count, 2);
     EXPECT_EQ(r->processing.step, std::string(domain::StepTranscribe))
         << "FailStep does not advance the step";
-    const auto expected_trunc = Clock::time_point(std::chrono::nanoseconds(
-        (kFakeEpochSec + 86400) * 1000000000LL));
+    const auto expected_trunc = Clock::time_point(
+        std::chrono::nanoseconds((kFakeEpochSec + 86400) * 1000000000LL));
     ASSERT_TRUE(r->processing.next_retry_at.has_value());
     EXPECT_EQ(*r->processing.next_retry_at, expected_trunc);
     ASSERT_TRUE(r->processing.last_error.has_value());
@@ -2166,8 +2131,7 @@ TEST_F(StoreTest, FailStepWithNextRetryKeepsPendingTruncatesAndWakes) {
     EXPECT_EQ(idx_.Upserts().size(), 3u);
     const std::string file = ReadFile(dir_ / (id + ".json"));
     EXPECT_NE(file.find("\"retry_count\": 2"), std::string::npos);
-    EXPECT_NE(file.find("\"last_error\": \"whisper died\""),
-              std::string::npos);
+    EXPECT_NE(file.find("\"last_error\": \"whisper died\""), std::string::npos);
     EXPECT_NE(file.find("\"next_retry_at\": \"2026-12-07T15:30:44Z\""),
               std::string::npos)
         << "the truncated stamp, fraction stripped";
@@ -2178,12 +2142,12 @@ TEST_F(StoreTest, FailStepWithoutNextRetryMarksFailedPermanently) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    const auto claimed = store_->Claim(id);
+    const auto claimed   = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
     int wakes = 0;
@@ -2211,16 +2175,15 @@ TEST_F(StoreTest, FailStepGateMirrorsCompleteStepGate) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
 
     // Same gate shape as CompleteStep (store.go:488-491): demanding
     // step/running, reporting what it has, %s not %q.
-    const auto r = store_->FailStep(
-        id, "transcribe", 1, std::nullopt, "boom");
+    const auto r = store_->FailStep(id, "transcribe", 1, std::nullopt, "boom");
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::StepMismatch);
     EXPECT_EQ(r.error().message,
@@ -2243,39 +2206,36 @@ TEST_F(StoreTest, CompleteStepTerminalAdvanceRestsAtNone) {
     // StepNone), so a completion at "none" stays at "none".
     const auto c1 = store_->Claim(id);
     ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error().message);
-    const auto s1 = store_->CompleteStep(
-        id, "tag", [](domain::Note&) {}, "tag " + id);
+    const auto s1 =
+        store_->CompleteStep(id, "tag", [](domain::Note&) {}, "tag " + id);
     ASSERT_TRUE(s1.has_value()) << (s1 ? "" : s1.error().message);
     EXPECT_EQ(s1->processing.step, std::string(domain::StepEmbed));
-    EXPECT_EQ(s1->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(s1->processing.status, std::string(domain::StatusPending));
 
     const auto c2 = store_->Claim(id);
     ASSERT_TRUE(c2.has_value()) << (c2 ? "" : c2.error().message);
-    const auto s2 = store_->CompleteStep(
-        id, "embed", [](domain::Note&) {}, "embed " + id);
+    const auto s2 =
+        store_->CompleteStep(id, "embed", [](domain::Note&) {}, "embed " + id);
     ASSERT_TRUE(s2.has_value()) << (s2 ? "" : s2.error().message);
     EXPECT_EQ(s2->processing.step, std::string(domain::StepNone));
-    EXPECT_EQ(s2->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(s2->processing.status, std::string(domain::StatusPending));
 
     // Resting at the terminal step: claimable, completable, still none.
     const auto c3 = store_->Claim(id);
     ASSERT_TRUE(c3.has_value()) << (c3 ? "" : c3.error().message);
-    const auto s3 = store_->CompleteStep(
-        id, "none", [](domain::Note&) {}, "none " + id);
+    const auto s3 =
+        store_->CompleteStep(id, "none", [](domain::Note&) {}, "none " + id);
     ASSERT_TRUE(s3.has_value()) << (s3 ? "" : s3.error().message);
     EXPECT_EQ(s3->processing.step, std::string(domain::StepNone));
-    EXPECT_EQ(s3->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(s3->processing.status, std::string(domain::StatusPending));
 }
 
 TEST_F(StoreTest, ClaimRejectionQuotesFailedStatusToo) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2286,12 +2246,10 @@ TEST_F(StoreTest, ClaimRejectionQuotesFailedStatusToo) {
     const auto claimed = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
-    const auto failed = store_->FailStep(
-        id, "transcribe", 1, std::nullopt, "dead");
-    ASSERT_TRUE(failed.has_value())
-        << (failed ? "" : failed.error().message);
-    ASSERT_EQ(failed->processing.status,
-              std::string(domain::StatusFailed));
+    const auto failed =
+        store_->FailStep(id, "transcribe", 1, std::nullopt, "dead");
+    ASSERT_TRUE(failed.has_value()) << (failed ? "" : failed.error().message);
+    ASSERT_EQ(failed->processing.status, std::string(domain::StatusFailed));
 
     const auto r = store_->Claim(id);
     ASSERT_FALSE(r.has_value());
@@ -2303,14 +2261,15 @@ TEST_F(StoreTest, ClaimRejectionQuotesFailedStatusToo) {
     EXPECT_EQ(vcs_.Commits().size(), 1u);
 }
 
-// --- Worker support: buffers and boot recovery (slice 2.7) --------------------
+// --- Worker support: buffers and boot recovery (slice 2.7)
+// --------------------
 
 TEST_F(StoreTest, AudioBuffersListsNumberedBuffersInCaptureOrder) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2329,18 +2288,17 @@ TEST_F(StoreTest, AudioBuffersListsNumberedBuffersInCaptureOrder) {
 
     const auto bufs = store_->AudioBuffers(id);
     ASSERT_TRUE(bufs.has_value()) << (bufs ? "" : bufs.error().message);
-    EXPECT_EQ(*bufs,
-              (std::vector<std::string>{
-                  id + ".1.m4a", id + ".2.m4a", id + ".3.ogg",
-                  id + ".+4.flac", id + ".5.WAV", id + ".10.wav"}));
+    EXPECT_EQ(*bufs, (std::vector<std::string>{id + ".1.m4a", id + ".2.m4a",
+                                               id + ".3.ogg", id + ".+4.flac",
+                                               id + ".5.WAV", id + ".10.wav"}));
 }
 
 TEST_F(StoreTest, AudioBuffersIgnoresForeignAndMalformedNames) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2377,8 +2335,7 @@ TEST_F(StoreTest, AudioBuffersHasNoExistenceGate) {
         << (unknown ? "" : unknown.error().message);
     EXPECT_TRUE(unknown->empty());
     const auto evil = store_->AudioBuffers("../evil");
-    ASSERT_TRUE(evil.has_value())
-        << (evil ? "" : evil.error().message);
+    ASSERT_TRUE(evil.has_value()) << (evil ? "" : evil.error().message);
     EXPECT_TRUE(evil->empty());
 }
 
@@ -2386,22 +2343,20 @@ TEST_F(StoreTest, ReadBufferReturnsBytesAndRejectsForeignNames) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
 
     const auto bytes = store_->ReadBuffer(id, id + ".1.m4a");
-    ASSERT_TRUE(bytes.has_value())
-        << (bytes ? "" : bytes.error().message);
+    ASSERT_TRUE(bytes.has_value()) << (bytes ? "" : bytes.error().message);
     EXPECT_EQ(*bytes, Bytes("payload"));
 
     // filepath.Base normalization: a "./"-prefixed name of the note's
     // OWN buffer is accepted (Base strips the prefix, store.go:577).
     const auto dotted = store_->ReadBuffer(id, "./" + id + ".1.m4a");
-    ASSERT_TRUE(dotted.has_value())
-        << (dotted ? "" : dotted.error().message);
+    ASSERT_TRUE(dotted.has_value()) << (dotted ? "" : dotted.error().message);
     EXPECT_EQ(*dotted, Bytes("payload"));
     // ..-prefixed too: Base reduces it to the bare name.
     const auto parented = store_->ReadBuffer(id, "../" + id + ".1.m4a");
@@ -2415,17 +2370,16 @@ TEST_F(StoreTest, ReadBufferReturnsBytesAndRejectsForeignNames) {
         const auto r = store_->ReadBuffer(id, name);
         ASSERT_FALSE(r.has_value()) << name;
         EXPECT_EQ(r.error().kind, StoreErrorKind::Validation) << name;
-        EXPECT_EQ(r.error().message,
-                  "notestore: " + domain::QuoteGo(name) +
-                      " is not an audio buffer of " + id)
+        EXPECT_EQ(r.error().message, "notestore: " + domain::QuoteGo(name) +
+                                         " is not an audio buffer of " + id)
             << name;
     };
-    expect_rejected(id + ".json");       // the note itself
-    expect_rejected(id + ".1.exe");      // unsupported extension
-    expect_rejected(id + ".0.m4a");      // zero number
-    expect_rejected(id + ".x.m4a");      // non-numeric middle
+    expect_rejected(id + ".json");                    // the note itself
+    expect_rejected(id + ".1.exe");                   // unsupported extension
+    expect_rejected(id + ".0.m4a");                   // zero number
+    expect_rejected(id + ".x.m4a");                   // non-numeric middle
     expect_rejected(std::string(kUlidB) + ".1.m4a");  // foreign id
-    expect_rejected("../../etc/passwd"); // true traversal: Base saves it
+    expect_rejected("../../etc/passwd");  // true traversal: Base saves it
 
     // A well-formed name whose file is absent: the raw read error,
     // flattened (store.go:577 returns os.ReadFile's error verbatim).
@@ -2439,8 +2393,8 @@ TEST_F(StoreTest, DeleteBuffersRemovesAndCommitsConditionally) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2453,8 +2407,8 @@ TEST_F(StoreTest, DeleteBuffersRemovesAndCommitsConditionally) {
     int wakes = 0;
     store_->SetWorkerWake([&wakes] { ++wakes; });
     const std::size_t upserts_before = idx_.Upserts().size();
-    const auto r = store_->DeleteBuffers(
-        id, {id + ".1.m4a", id + ".2.m4a"}, "transcribe " + id);
+    const auto r = store_->DeleteBuffers(id, {id + ".1.m4a", id + ".2.m4a"},
+                                         "transcribe " + id);
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
     EXPECT_FALSE(fs::exists(dir_ / (id + ".2.m4a")));
@@ -2469,25 +2423,22 @@ TEST_F(StoreTest, DeleteBuffersRemovesAndCommitsConditionally) {
     // Empty commit message: removals happen, NO commit (store.go:595).
     WriteFile(dir_ / (id + ".3.m4a"), "three");
     const auto nocmt = store_->DeleteBuffers(id, {id + ".3.m4a"}, "");
-    ASSERT_TRUE(nocmt.has_value())
-        << (nocmt ? "" : nocmt.error().message);
+    ASSERT_TRUE(nocmt.has_value()) << (nocmt ? "" : nocmt.error().message);
     EXPECT_FALSE(fs::exists(dir_ / (id + ".3.m4a")));
     EXPECT_EQ(vcs_.Commits().size(), 2u);
 
     // Empty name list with a message: the len(names) > 0 guard skips
     // the commit (store.go:595).
     const auto empty = store_->DeleteBuffers(id, {}, "transcribe x");
-    ASSERT_TRUE(empty.has_value())
-        << (empty ? "" : empty.error().message);
+    ASSERT_TRUE(empty.has_value()) << (empty ? "" : empty.error().message);
     EXPECT_EQ(vcs_.Commits().size(), 2u);
 
     // Already-deleted buffers are NOT an error (store.go:591 tolerates
     // IsNotExist): a crashed step re-runs indistinguishably (DESIGN.md
     // 4). The commit still runs (names non-empty, msg set).
-    const auto ghost = store_->DeleteBuffers(
-        id, {id + ".7.m4a"}, "transcribe " + id);
-    ASSERT_TRUE(ghost.has_value())
-        << (ghost ? "" : ghost.error().message);
+    const auto ghost =
+        store_->DeleteBuffers(id, {id + ".7.m4a"}, "transcribe " + id);
+    ASSERT_TRUE(ghost.has_value()) << (ghost ? "" : ghost.error().message);
     EXPECT_EQ(vcs_.Commits().size(), 3u);
     EXPECT_EQ(vcs_.Commits()[2].paths,
               std::vector<std::string>({id + ".7.m4a"}));
@@ -2497,8 +2448,8 @@ TEST_F(StoreTest, DeleteBuffersRemovesAndCommitsConditionally) {
     // while the removal still happens through the basename join. Bare
     // names cannot tell the two behaviours apart; this case can.
     WriteFile(dir_ / (id + ".8.m4a"), "eight");
-    const auto prefixed = store_->DeleteBuffers(
-        id, {"./" + id + ".8.m4a"}, "cleanup " + id);
+    const auto prefixed =
+        store_->DeleteBuffers(id, {"./" + id + ".8.m4a"}, "cleanup " + id);
     ASSERT_TRUE(prefixed.has_value())
         << (prefixed ? "" : prefixed.error().message);
     EXPECT_FALSE(fs::exists(dir_ / (id + ".8.m4a")));
@@ -2511,8 +2462,8 @@ TEST_F(StoreTest, DeleteBuffersCommitErrorPropagatesVerbatim) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2536,8 +2487,8 @@ TEST_F(StoreTest, BufferNamesWithTrailingSlashMatchGoBaseSemantics) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2549,15 +2500,13 @@ TEST_F(StoreTest, BufferNamesWithTrailingSlashMatchGoBaseSemantics) {
     // both joins, so the trailing-slash name is ACCEPTED here exactly
     // as in Go — and the joins still resolve through the basename.
     const auto bytes = store_->ReadBuffer(id, id + ".1.m4a/");
-    ASSERT_TRUE(bytes.has_value())
-        << (bytes ? "" : bytes.error().message);
+    ASSERT_TRUE(bytes.has_value()) << (bytes ? "" : bytes.error().message);
     EXPECT_EQ(*bytes, Bytes("payload"));
 
     // Removal through the trailing-slash name: the file goes via the
     // basename join, and the commit records the name AS GIVEN (slash
     // and all, store.go:596).
-    const auto r = store_->DeleteBuffers(
-        id, {id + ".1.m4a/"}, "cleanup " + id);
+    const auto r = store_->DeleteBuffers(id, {id + ".1.m4a/"}, "cleanup " + id);
     ASSERT_TRUE(r.has_value()) << (r ? "" : r.error().message);
     EXPECT_FALSE(fs::exists(dir_ / (id + ".1.m4a")));
     EXPECT_EQ(vcs_.Commits().size(), 2u);
@@ -2569,8 +2518,8 @@ TEST_F(StoreTest, AudioBuffersEnumeratesPrefixSymlinkToDirectory) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2580,22 +2529,20 @@ TEST_F(StoreTest, AudioBuffersEnumeratesPrefixSymlinkToDirectory) {
     // is ENUMERATED (Go's DirEntry.IsDir is false for it; ruling 6).
     fs::create_directory(dir_ / ".target");
     std::error_code lec;
-    fs::create_directory_symlink(dir_ / ".target",
-                                 dir_ / (id + ".6.m4a"), lec);
+    fs::create_directory_symlink(dir_ / ".target", dir_ / (id + ".6.m4a"), lec);
     ASSERT_FALSE(lec);
 
     const auto bufs = store_->AudioBuffers(id);
     ASSERT_TRUE(bufs.has_value()) << (bufs ? "" : bufs.error().message);
-    EXPECT_EQ(*bufs,
-              (std::vector<std::string>{id + ".1.m4a", id + ".6.m4a"}));
+    EXPECT_EQ(*bufs, (std::vector<std::string>{id + ".1.m4a", id + ".6.m4a"}));
 }
 
 TEST_F(StoreTest, DeleteBuffersValidatesEveryNameBeforeRemovingAny) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
@@ -2603,8 +2550,8 @@ TEST_F(StoreTest, DeleteBuffersValidatesEveryNameBeforeRemovingAny) {
 
     // The validation pass (store.go:585-589) runs BEFORE any removal:
     // a mixed list aborts whole, the good buffer stays on disk.
-    const auto r = store_->DeleteBuffers(
-        id, {id + ".1.m4a", id + ".1.exe"}, "transcribe " + id);
+    const auto r = store_->DeleteBuffers(id, {id + ".1.m4a", id + ".1.exe"},
+                                         "transcribe " + id);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind, StoreErrorKind::Validation);
     EXPECT_EQ(r.error().message,
@@ -2620,22 +2567,21 @@ TEST_F(StoreTest, ResetToPendingFlipsRunningBackWithoutSideEffects) {
     ASSERT_TRUE(store_->Init().has_value());
     CreateRequest req;
     req.source_kind = "audio";
-    req.audio = Bytes("payload");
-    req.audio_ext = "m4a";
+    req.audio       = Bytes("payload");
+    req.audio_ext   = "m4a";
     const auto seed = store_->Create(req);
     ASSERT_TRUE(seed.has_value()) << (seed ? "" : seed.error().message);
     const std::string id = seed->id;
-    const auto claimed = store_->Claim(id);
+    const auto claimed   = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
-    ASSERT_EQ(claimed->processing.status,
-              std::string(domain::StatusRunning));
+    ASSERT_EQ(claimed->processing.status, std::string(domain::StatusRunning));
 
     // Boot recovery (DESIGN.md 6 rule 3): the running note goes back to
     // pending. BOOKKEEPING ONLY: modified untouched (the stepped clock
     // proves no stamp was taken), no commit, no wake, but the file IS
     // persisted and the index upserted (store.go:614).
-    int clock_calls = 0;
+    int clock_calls    = 0;
     const auto stepped = FakeNow() + std::chrono::seconds(7);
     store_->SetClock([&clock_calls, stepped] {
         ++clock_calls;
@@ -2645,10 +2591,8 @@ TEST_F(StoreTest, ResetToPendingFlipsRunningBackWithoutSideEffects) {
     store_->SetWorkerWake([&wakes] { ++wakes; });
 
     const auto reset = store_->ResetToPending(id);
-    ASSERT_TRUE(reset.has_value())
-        << (reset ? "" : reset.error().message);
-    EXPECT_EQ(reset->processing.status,
-              std::string(domain::StatusPending));
+    ASSERT_TRUE(reset.has_value()) << (reset ? "" : reset.error().message);
+    EXPECT_EQ(reset->processing.status, std::string(domain::StatusPending));
     EXPECT_EQ(clock_calls, 0) << "ResetToPending must not sample the clock";
     EXPECT_EQ(wakes, 0) << "ResetToPending must not fire the wake hook";
     EXPECT_EQ(reset->modified, seed->modified)
@@ -2671,11 +2615,10 @@ TEST_F(StoreTest, ResetToPendingIsANoOpForAnyOtherStatus) {
     // PENDING: no-op, no persist at all (store.go:610-612 returns
     // BEFORE the stamp/persist): upserts and the file stay untouched.
     const std::string before = ReadFile(dir_ / (id + ".json"));
-    const auto pending = store_->ResetToPending(id);
+    const auto pending       = store_->ResetToPending(id);
     ASSERT_TRUE(pending.has_value())
         << (pending ? "" : pending.error().message);
-    EXPECT_EQ(pending->processing.status,
-              std::string(domain::StatusPending));
+    EXPECT_EQ(pending->processing.status, std::string(domain::StatusPending));
     EXPECT_EQ(idx_.Upserts().size(), 1u);
     EXPECT_EQ(ReadFile(dir_ / (id + ".json")), before);
 
@@ -2683,16 +2626,12 @@ TEST_F(StoreTest, ResetToPendingIsANoOpForAnyOtherStatus) {
     const auto claimed = store_->Claim(id);
     ASSERT_TRUE(claimed.has_value())
         << (claimed ? "" : claimed.error().message);
-    const auto failed = store_->FailStep(
-        id, "tag", 1, std::nullopt, "dead");
-    ASSERT_TRUE(failed.has_value())
-        << (failed ? "" : failed.error().message);
+    const auto failed = store_->FailStep(id, "tag", 1, std::nullopt, "dead");
+    ASSERT_TRUE(failed.has_value()) << (failed ? "" : failed.error().message);
     const std::size_t upserts_after_failed = idx_.Upserts().size();
-    const auto again = store_->ResetToPending(id);
-    ASSERT_TRUE(again.has_value())
-        << (again ? "" : again.error().message);
-    EXPECT_EQ(again->processing.status,
-              std::string(domain::StatusFailed));
+    const auto again                       = store_->ResetToPending(id);
+    ASSERT_TRUE(again.has_value()) << (again ? "" : again.error().message);
+    EXPECT_EQ(again->processing.status, std::string(domain::StatusFailed));
     EXPECT_EQ(idx_.Upserts().size(), upserts_after_failed);
     EXPECT_EQ(vcs_.Commits().size(), 1u);
 

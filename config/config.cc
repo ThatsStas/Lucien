@@ -1,7 +1,5 @@
 #include "config.h"
 
-#include <toml.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -10,6 +8,7 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <toml.hpp>
 
 namespace lucien::config {
 namespace {
@@ -35,7 +34,8 @@ constexpr std::array<std::string_view, 16> kTopLevelKeys = {
     "tls_cert_file",
     "tls_key_file",
 };
-constexpr std::array<std::string_view, 2> kClientKeys = {"name", "token_sha256"};
+constexpr std::array<std::string_view, 2> kClientKeys = {"name",
+                                                         "token_sha256"};
 
 // Mimics Go's %q for the values that reach these messages: printable ASCII
 // passes through, quote, backslash, the C0 controls (letter escapes where
@@ -93,11 +93,13 @@ std::string QuoteGo(std::string_view s) {
 }
 
 bool IsHex64(std::string_view s) {
-    if (s.size() != 64) return false;
+    if (s.size() != 64)
+        return false;
     for (const char ch : s) {
         const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
                          (ch >= 'A' && ch <= 'F');
-        if (!hex) return false;
+        if (!hex)
+            return false;
     }
     return true;
 }
@@ -118,32 +120,40 @@ bool IsHex64(std::string_view s) {
 // ("http://[::1/x" passes here, fails Go's "missing ']'" check).
 bool IsAbsoluteHTTPURL(std::string_view s) {
     for (const unsigned char c : s) {
-        if (c <= 0x20 || c == 0x7f) return false;
+        if (c <= 0x20 || c == 0x7f)
+            return false;
     }
     const auto colon = s.find(':');
-    if (colon == std::string_view::npos) return false;
+    if (colon == std::string_view::npos)
+        return false;
     const std::string_view scheme = s.substr(0, colon);
     // Scheme grammar: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-    if (scheme.empty()) return false;
+    if (scheme.empty())
+        return false;
     const char first = scheme[0];
-    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z'))) return false;
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')))
+        return false;
     for (const char c : scheme.substr(1)) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '+' || c == '-' || c == '.')) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) {
             return false;
         }
     }
     std::string lowered(scheme);
-    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (lowered != "http" && lowered != "https") return false;
+    std::transform(
+        lowered.begin(), lowered.end(), lowered.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (lowered != "http" && lowered != "https")
+        return false;
     // An opaque URI ("http:path") has no host in Go and fails the gate.
     std::string_view rest = s.substr(colon + 1);
-    if (rest.rfind("//", 0) != 0) return false;
+    if (rest.rfind("//", 0) != 0)
+        return false;
     rest.remove_prefix(2);
-    const auto authority_end = rest.find_first_of("/?#");
+    const auto authority_end   = rest.find_first_of("/?#");
     std::string_view authority = rest.substr(0, authority_end);
-    if (const auto at = authority.find_last_of('@'); at != std::string_view::npos) {
+    if (const auto at = authority.find_last_of('@');
+        at != std::string_view::npos) {
         authority.remove_prefix(at + 1);
     }
     return !authority.empty();
@@ -153,8 +163,10 @@ bool IsAbsoluteHTTPURL(std::string_view s) {
 // struct field at its zero value), but a PRESENT key of the wrong TOML type
 // is a decode error in BurntSushi, so it surfaces under the same
 // "config: parse:" envelope instead of being swallowed.
-std::expected<std::string, std::string> GetStr(const toml::table& tbl, std::string_view key) {
-    if (!tbl.contains(key)) return std::string{};
+std::expected<std::string, std::string> GetStr(const toml::table& tbl,
+                                               std::string_view key) {
+    if (!tbl.contains(key))
+        return std::string{};
     const auto value = tbl[key].value<std::string>();
     if (!value) {
         return std::unexpected("config: parse: key \"" + std::string(key) +
@@ -163,8 +175,10 @@ std::expected<std::string, std::string> GetStr(const toml::table& tbl, std::stri
     return *value;
 }
 
-std::expected<int64_t, std::string> GetInt(const toml::table& tbl, std::string_view key) {
-    if (!tbl.contains(key)) return int64_t{0};
+std::expected<int64_t, std::string> GetInt(const toml::table& tbl,
+                                           std::string_view key) {
+    if (!tbl.contains(key))
+        return int64_t{0};
     const auto node = tbl[key];
     // Kind-strict on purpose: toml++'s value<int64_t>() coerces bool to
     // int (true -> 1), while BurntSushi rejects bool->int at decode time.
@@ -206,7 +220,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
     };
     for (const auto& f : str_fields) {
         auto v = GetStr(tbl, f.key);
-        if (!v) return std::unexpected(v.error());
+        if (!v)
+            return std::unexpected(v.error());
         *f.dest = std::move(*v);
     }
 
@@ -226,7 +241,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
     };
     for (const auto& f : int_fields) {
         auto v = GetInt(tbl, f.key);
-        if (!v) return std::unexpected(v.error());
+        if (!v)
+            return std::unexpected(v.error());
         *f.dest = *v;
     }
 
@@ -244,10 +260,12 @@ std::expected<Config, std::string> Parse(std::string_view data) {
             }
             Client client;
             auto name = GetStr(*el_tbl, "name");
-            if (!name) return std::unexpected(name.error());
+            if (!name)
+                return std::unexpected(name.error());
             auto token = GetStr(*el_tbl, "token_sha256");
-            if (!token) return std::unexpected(token.error());
-            client.name = std::move(*name);
+            if (!token)
+                return std::unexpected(token.error());
+            client.name         = std::move(*name);
             client.token_sha256 = std::move(*token);
             cfg.clients.push_back(std::move(client));
         }
@@ -268,7 +286,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
     for (const auto& [key, node] : tbl) {
         (void)node;
         const std::string_view kv(key);
-        if (std::find(kTopLevelKeys.begin(), kTopLevelKeys.end(), kv) == kTopLevelKeys.end()) {
+        if (std::find(kTopLevelKeys.begin(), kTopLevelKeys.end(), kv) ==
+            kTopLevelKeys.end()) {
             unknown.emplace_back(kv);
         }
     }
@@ -276,7 +295,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
         if (const auto arr = tbl["clients"].as_array()) {
             for (const auto& el : *arr) {
                 const auto el_tbl = el.as_table();
-                if (!el_tbl) continue;  // shape error already reported above
+                if (!el_tbl)
+                    continue;  // shape error already reported above
                 for (const auto& [ckey, cnode] : *el_tbl) {
                     (void)cnode;
                     const std::string_view cv(ckey);
@@ -292,7 +312,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
         std::sort(unknown.begin(), unknown.end());
         std::string joined;
         for (std::size_t i = 0; i < unknown.size(); ++i) {
-            if (i) joined += ", ";
+            if (i)
+                joined += ", ";
             joined += unknown[i];
         }
         return std::unexpected("config: unknown key(s): " + joined);
@@ -300,23 +321,32 @@ std::expected<Config, std::string> Parse(std::string_view data) {
 
     // applyDefaults (config.go): only == 0 selects the default, so an
     // explicit negative reaches validate.
-    if (cfg.whisper_language.empty()) cfg.whisper_language = "auto";
-    if (cfg.backoff_base_seconds == 0) cfg.backoff_base_seconds = 60;
-    if (cfg.backoff_factor == 0) cfg.backoff_factor = 2;
-    if (cfg.backoff_cap_seconds == 0) cfg.backoff_cap_seconds = 3600;
-    if (cfg.max_retries == 0) cfg.max_retries = 10;
-    if (cfg.worker_idle_poll_seconds == 0) cfg.worker_idle_poll_seconds = 30;
-    if (cfg.trash_retention_days == 0) cfg.trash_retention_days = 30;
-    if (cfg.max_upload_mb == 0) cfg.max_upload_mb = 50;
+    if (cfg.whisper_language.empty())
+        cfg.whisper_language = "auto";
+    if (cfg.backoff_base_seconds == 0)
+        cfg.backoff_base_seconds = 60;
+    if (cfg.backoff_factor == 0)
+        cfg.backoff_factor = 2;
+    if (cfg.backoff_cap_seconds == 0)
+        cfg.backoff_cap_seconds = 3600;
+    if (cfg.max_retries == 0)
+        cfg.max_retries = 10;
+    if (cfg.worker_idle_poll_seconds == 0)
+        cfg.worker_idle_poll_seconds = 30;
+    if (cfg.trash_retention_days == 0)
+        cfg.trash_retention_days = 30;
+    if (cfg.max_upload_mb == 0)
+        cfg.max_upload_mb = 50;
 
     // validate (config.go), in the Go check order.
-    for (const auto& [name, value] : {std::pair<std::string_view, std::string_view>{
-             "bind", cfg.bind},
-             {"notes_dir", cfg.notes_dir},
-             {"index_path", cfg.index_path},
-             {"whisper_url", cfg.whisper_url}}) {
+    for (const auto& [name, value] :
+         {std::pair<std::string_view, std::string_view>{"bind", cfg.bind},
+          {"notes_dir", cfg.notes_dir},
+          {"index_path", cfg.index_path},
+          {"whisper_url", cfg.whisper_url}}) {
         if (value.empty()) {
-            return std::unexpected(std::string("config: ") + std::string(name) + " is required");
+            return std::unexpected(std::string("config: ") + std::string(name) +
+                                   " is required");
         }
     }
     if (cfg.port < 0 || cfg.port > 65535) {
@@ -333,7 +363,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
             return std::unexpected("config: client with empty name");
         }
         if (seen.count(cl.name)) {
-            return std::unexpected("config: duplicate client name " + QuoteGo(cl.name));
+            return std::unexpected("config: duplicate client name " +
+                                   QuoteGo(cl.name));
         }
         seen.insert(cl.name);
         if (!IsHex64(cl.token_sha256)) {
@@ -342,7 +373,8 @@ std::expected<Config, std::string> Parse(std::string_view data) {
         }
     }
     if (!IsAbsoluteHTTPURL(cfg.whisper_url)) {
-        return std::unexpected("config: whisper_url " + QuoteGo(cfg.whisper_url) +
+        return std::unexpected("config: whisper_url " +
+                               QuoteGo(cfg.whisper_url) +
                                " is not an absolute http(s) URL");
     }
     if (cfg.backoff_base_seconds <= 0) {

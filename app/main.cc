@@ -11,6 +11,8 @@
 // shutdown may be cut (Go grants a 5s drain grace); single-user
 // homelab surface, accepted.
 
+#include <httplib.h>  // the router's full type: main binds and stops it
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -19,8 +21,6 @@
 #include <memory>
 #include <string>
 #include <thread>
-
-#include <httplib.h>  // the router's full type: main binds and stops it
 
 #include "api/server.h"
 #include "config/config.h"
@@ -54,23 +54,22 @@ void LogResolvedConfig(const lucien::config::Config& cfg,
         }
         names += c.name;
     }
-    log->Log(Level::Debug,
-             "resolved config bind=" + cfg.bind +
-                 " port=" + std::to_string(cfg.port) +
-                 " notes_dir=" + cfg.notes_dir +
-                 " index_path=" + cfg.index_path +
-                 " whisper_url=" + cfg.whisper_url +
-                 " whisper_language=" + cfg.whisper_language +
-                 " clients=" + names +
-                 " max_retries=" + std::to_string(cfg.max_retries) +
-                 " backoff=" + std::to_string(cfg.backoff_base_seconds) +
-                 "s*" + std::to_string(cfg.backoff_factor) + "^n capped " +
-                 std::to_string(cfg.backoff_cap_seconds) + "s" +
-                 " worker_idle_poll_seconds=" +
-                 std::to_string(cfg.worker_idle_poll_seconds) +
-                 " trash_retention_days=" +
-                 std::to_string(cfg.trash_retention_days) +
-                 " max_upload_mb=" + std::to_string(cfg.max_upload_mb));
+    log->Log(
+        Level::Debug,
+        "resolved config bind=" + cfg.bind +
+            " port=" + std::to_string(cfg.port) +
+            " notes_dir=" + cfg.notes_dir + " index_path=" + cfg.index_path +
+            " whisper_url=" + cfg.whisper_url +
+            " whisper_language=" + cfg.whisper_language + " clients=" + names +
+            " max_retries=" + std::to_string(cfg.max_retries) +
+            " backoff=" + std::to_string(cfg.backoff_base_seconds) + "s*" +
+            std::to_string(cfg.backoff_factor) + "^n capped " +
+            std::to_string(cfg.backoff_cap_seconds) + "s" +
+            " worker_idle_poll_seconds=" +
+            std::to_string(cfg.worker_idle_poll_seconds) +
+            " trash_retention_days=" +
+            std::to_string(cfg.trash_retention_days) +
+            " max_upload_mb=" + std::to_string(cfg.max_upload_mb));
 }
 
 int Run(const std::string& config_path,
@@ -120,15 +119,13 @@ int Run(const std::string& config_path,
     if (cfg->port == 0) {
         bound_port = svr->bind_to_any_port(bind_host);
         if (bound_port <= 0) {
-            log->Log(Level::Error,
-                     "fatal err=listen " + bind_host + ":" +
-                         std::to_string(cfg->port));
+            log->Log(Level::Error, "fatal err=listen " + bind_host + ":" +
+                                       std::to_string(cfg->port));
             return 1;
         }
     } else if (!svr->bind_to_port(bind_host, cfg->port)) {
-        log->Log(Level::Error,
-                 "fatal err=listen " + bind_host + ":" +
-                     std::to_string(cfg->port));
+        log->Log(Level::Error, "fatal err=listen " + bind_host + ":" +
+                                   std::to_string(cfg->port));
         return 1;
     } else {
         bound_port = cfg->port;
@@ -167,13 +164,12 @@ int Run(const std::string& config_path,
 
 int main(int argc, char** argv) {
     std::string config_path = "lucien.toml";
-    bool debug = false;
+    bool debug              = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        auto next = [&]() -> const char* {
+        auto next             = [&]() -> const char* {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "lucien: %s needs a value\n",
-                             arg.c_str());
+                std::fprintf(stderr, "lucien: %s needs a value\n", arg.c_str());
                 std::exit(2);
             }
             return argv[++i];
@@ -188,8 +184,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    auto log = debug ? lucien::log::Stderr(Level::Debug)
-                     : lucien::log::Default();
+    auto log =
+        debug ? lucien::log::Stderr(Level::Debug) : lucien::log::Default();
     if (debug) {
         log->Log(Level::Info, "debug logging enabled");
     }

@@ -24,8 +24,9 @@ namespace {
 using domain::Note;
 
 // Prefix assertion for the error envelopes whose full text is library-shaped.
-#define EXPECT_ERR_STARTS_WITH(actual, prefix) \
-    EXPECT_TRUE(std::string(actual).rfind(prefix, 0) == 0) << "got: " << (actual)
+#define EXPECT_ERR_STARTS_WITH(actual, prefix)             \
+    EXPECT_TRUE(std::string(actual).rfind(prefix, 0) == 0) \
+        << "got: " << (actual)
 
 // The golden corpus instant: 2026-12-06T15:30:44Z, epoch + 1796571044 s.
 constexpr int64_t kGoldenEpochSec = 1796571044;
@@ -48,10 +49,12 @@ std::string TestDataPath(const std::string& rel) {
     if (const char* srcdir = std::getenv("TEST_SRCDIR")) {
         if (const char* ws = std::getenv("TEST_WORKSPACE")) {
             const auto p = std::filesystem::path(srcdir) / ws / rel;
-            if (std::filesystem::exists(p)) return p.string();
+            if (std::filesystem::exists(p))
+                return p.string();
         }
         const auto flat = std::filesystem::path(srcdir) / rel;
-        if (std::filesystem::exists(flat)) return flat.string();
+        if (std::filesystem::exists(flat))
+            return flat.string();
     }
     return rel;
 }
@@ -63,27 +66,27 @@ std::string GoldenBytes(const char* name) {
 // Minimal valid note mirroring the golden shape.
 Note MinimalNote() {
     Note n;
-    n.id = "01TESTNOTE00000000000000";
-    const auto ts = Tp(kGoldenEpochSec);
-    n.created = ts;
-    n.modified = ts;
-    n.state = "inbox";
-    n.state_changed_at = ts;
-    n.tags = {};
-    n.priority = 0;
-    n.source.kind = "text";
-    n.source.url = std::nullopt;
-    n.entries = {};
-    n.processing.step = "none";
-    n.processing.status = "pending";
-    n.processing.retry_count = 0;
+    n.id                       = "01TESTNOTE00000000000000";
+    const auto ts              = Tp(kGoldenEpochSec);
+    n.created                  = ts;
+    n.modified                 = ts;
+    n.state                    = "inbox";
+    n.state_changed_at         = ts;
+    n.tags                     = {};
+    n.priority                 = 0;
+    n.source.kind              = "text";
+    n.source.url               = std::nullopt;
+    n.entries                  = {};
+    n.processing.step          = "none";
+    n.processing.status        = "pending";
+    n.processing.retry_count   = 0;
     n.processing.next_retry_at = std::nullopt;
-    n.processing.last_error = std::nullopt;
-    n.remind_at = std::nullopt;
-    n.defer_until = std::nullopt;
-    n.dedup.url_hash = std::nullopt;
-    n.dedup.content_hash = "";
-    n.dedup.resaved = {};
+    n.processing.last_error    = std::nullopt;
+    n.remind_at                = std::nullopt;
+    n.defer_until              = std::nullopt;
+    n.dedup.url_hash           = std::nullopt;
+    n.dedup.content_hash       = "";
+    n.dedup.resaved            = {};
     return n;
 }
 
@@ -111,9 +114,9 @@ const char* const kMinimalDoc = R"({
 // ---------------------------------------------------------------------------
 
 TEST(GoldenCorpus, GoEraFilesStillParse) {
-    for (const char* name : {"audio-transcribed.json", "html-escaped.json",
-                             "text-patched.json", "text-pristine.json",
-                             "trashed-note.json"}) {
+    for (const char* name :
+         {"audio-transcribed.json", "html-escaped.json", "text-patched.json",
+          "text-pristine.json", "trashed-note.json"}) {
         SCOPED_TRACE(name);
         const std::string bytes = GoldenBytes(name);
         ASSERT_FALSE(bytes.empty()) << "corpus file not found";
@@ -126,15 +129,15 @@ TEST(GoldenCorpus, GoEraFilesStillParse) {
 TEST(GoldenCorpus, SerializeDeserializeIsIdempotent) {
     // Our serializer is deterministic, so the SECOND serialization must
     // equal the first byte-for-byte (semantic round trip, not Go parity).
-    for (const char* name : {"audio-transcribed.json", "html-escaped.json",
-                             "text-patched.json", "text-pristine.json",
-                             "trashed-note.json"}) {
+    for (const char* name :
+         {"audio-transcribed.json", "html-escaped.json", "text-patched.json",
+          "text-pristine.json", "trashed-note.json"}) {
         SCOPED_TRACE(name);
         const std::string bytes = GoldenBytes(name);
-        const auto n1 = DeserializeNote(bytes);
+        const auto n1           = DeserializeNote(bytes);
         ASSERT_TRUE(n1.has_value()) << n1.error();
         const std::string out = SerializeNote(*n1);
-        const auto n2 = DeserializeNote(out);
+        const auto n2         = DeserializeNote(out);
         ASSERT_TRUE(n2.has_value()) << n2.error();
         EXPECT_EQ(out, SerializeNote(*n2));
     }
@@ -189,8 +192,10 @@ TEST(Timestamps, ValidatesCalendarDates) {
     // chrono's year_month_day::ok() catches impossible dates.
     ASSERT_FALSE(ParseTimestamp("2026-02-30T00:00:00Z").has_value());
     ASSERT_FALSE(ParseTimestamp("2026-04-31T00:00:00Z").has_value());
-    ASSERT_FALSE(ParseTimestamp("2026-02-29T00:00:00Z").has_value());  // not a leap year
-    ASSERT_TRUE(ParseTimestamp("2024-02-29T00:00:00Z").has_value());   // leap year
+    ASSERT_FALSE(
+        ParseTimestamp("2026-02-29T00:00:00Z").has_value());  // not a leap year
+    ASSERT_TRUE(
+        ParseTimestamp("2024-02-29T00:00:00Z").has_value());  // leap year
 }
 
 TEST(Timestamps, RangeWindowIsTheClockRepresentableOne) {
@@ -223,7 +228,7 @@ TEST(Timestamps, RejectsGarbage) {
 // ---------------------------------------------------------------------------
 
 TEST(Escaping, AngleBracketsAndAmpersandStayRaw) {
-    Note n = MinimalNote();
+    Note n    = MinimalNote();
     n.entries = {domain::Entry{1, Tp(kGoldenEpochSec), "text", "a<b>c&d"}};
     const std::string out = SerializeNote(n);
     EXPECT_NE(out.find("a<b>c&d"), std::string::npos);
@@ -234,9 +239,9 @@ TEST(Escaping, AngleBracketsAndAmpersandStayRaw) {
 }
 
 TEST(Escaping, QuotesBackslashesAndControlsEscapeStandard) {
-    Note n = MinimalNote();
-    n.entries = {domain::Entry{1, Tp(kGoldenEpochSec), "text",
-                               "q\"q \\ back\nnl\ttab"}};
+    Note n    = MinimalNote();
+    n.entries = {
+        domain::Entry{1, Tp(kGoldenEpochSec), "text", "q\"q \\ back\nnl\ttab"}};
     const std::string out = SerializeNote(n);
     EXPECT_NE(out.find("\\\""), std::string::npos);
     EXPECT_NE(out.find("\\\\"), std::string::npos);
@@ -248,9 +253,9 @@ TEST(Escaping, QuotesBackslashesAndControlsEscapeStandard) {
 }
 
 TEST(Escaping, PrintableUnicodePassesRaw) {
-    Note n = MinimalNote();
-    n.entries = {domain::Entry{1, Tp(kGoldenEpochSec), "text",
-                               "\U0001F600 é \u00a0"}};
+    Note n    = MinimalNote();
+    n.entries = {
+        domain::Entry{1, Tp(kGoldenEpochSec), "text", "\U0001F600 é \u00a0"}};
     const std::string out = SerializeNote(n);
     EXPECT_NE(out.find("\U0001F600"), std::string::npos);
     const auto back = DeserializeNote(out);
@@ -267,10 +272,11 @@ TEST(DocumentShape, FixedFieldOrderAndIndent) {
     // Fixed order: id, created, modified, state, state_changed_at, tags,
     // priority, source, entries, processing, remind_at, defer_until, dedup.
     std::size_t prev = 0;
-    for (const char* field : {"\"id\"", "\"created\"", "\"modified\"", "\"state\"",
-                              "\"state_changed_at\"", "\"tags\"", "\"priority\"",
-                              "\"source\"", "\"entries\"", "\"processing\"",
-                              "\"remind_at\"", "\"defer_until\"", "\"dedup\""}) {
+    for (const char* field :
+         {"\"id\"", "\"created\"", "\"modified\"", "\"state\"",
+          "\"state_changed_at\"", "\"tags\"", "\"priority\"", "\"source\"",
+          "\"entries\"", "\"processing\"", "\"remind_at\"", "\"defer_until\"",
+          "\"dedup\""}) {
         const std::size_t pos = out.find(field, prev);
         ASSERT_NE(pos, std::string::npos) << field;
         prev = pos;
@@ -308,7 +314,7 @@ TEST(DocumentShape, TrailingNewlineAppended) {
 TEST(DocumentShape, NullSlicesNormaliseToBrackets) {
     // A null collection in a damaged file reads as empty; we write [].
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("\"tags\": []");
+    const auto pos  = doc.find("\"tags\": []");
     ASSERT_NE(pos, std::string::npos);
     doc.replace(pos, 10, "\"tags\": null");
     const auto note = DeserializeNote(doc);
@@ -336,27 +342,27 @@ TEST(DocumentShape, MinimalDocumentDeserializes) {
 TEST(DocumentShape, PopulatedShapesRoundTripSemantically) {
     // Multi-element collections, present optional strings, populated
     // resaved and negative priority: the shapes the corpus under-covers.
-    Note n = MinimalNote();
-    n.state = "todo";
-    n.priority = -7;
-    n.tags = {domain::Tag{"urgent & <now>", "human"},
-              domain::Tag{"voice-capture", "agent"}};
+    Note n        = MinimalNote();
+    n.state       = "todo";
+    n.priority    = -7;
+    n.tags        = {domain::Tag{"urgent & <now>", "human"},
+                     domain::Tag{"voice-capture", "agent"}};
     n.source.kind = "link";
-    n.source.url = "https://example.com/a?b=<c>&d=\"e\"";
+    n.source.url  = "https://example.com/a?b=<c>&d=\"e\"";
     n.entries = {domain::Entry{1, Tp(kGoldenEpochSec), "text", "first <entry>"},
                  domain::Entry{2, Tp(kGoldenEpochSec + 1), "excerpt",
                                "second \"quoted\" entry"}};
-    n.processing.step = "embed";
-    n.processing.status = "failed";
-    n.processing.retry_count = 3;
+    n.processing.step          = "embed";
+    n.processing.status        = "failed";
+    n.processing.retry_count   = 3;
     n.processing.next_retry_at = Tp(kGoldenEpochSec + 300);
-    n.processing.last_error = "whisper timed out & retried";
-    n.remind_at = Tp(kGoldenEpochSec + 86400);
-    n.dedup.url_hash = "sha256:755d5b82";
+    n.processing.last_error    = "whisper timed out & retried";
+    n.remind_at                = Tp(kGoldenEpochSec + 86400);
+    n.dedup.url_hash           = "sha256:755d5b82";
     n.dedup.resaved = {Tp(kGoldenEpochSec - 86400), Tp(kGoldenEpochSec)};
 
     const std::string out = SerializeNote(n);
-    const auto back = DeserializeNote(out);
+    const auto back       = DeserializeNote(out);
     ASSERT_TRUE(back.has_value()) << back.error();
     EXPECT_EQ(SerializeNote(*back), out);  // deterministic round trip
     ASSERT_TRUE(back->source.url.has_value());
@@ -388,7 +394,7 @@ TEST(Errors, GarbageDocumentsRejected) {
 
 TEST(Errors, WrongTypesRejected) {
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("\"id\": \"01TEST\"");
+    const auto pos  = doc.find("\"id\": \"01TEST\"");
     ASSERT_NE(pos, std::string::npos);
     doc.replace(pos, 15, "\"id\": 5");
     const auto r = DeserializeNote(doc);
@@ -398,7 +404,7 @@ TEST(Errors, WrongTypesRejected) {
 
 TEST(Errors, BadTimestampInDocumentRejected) {
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("2026-12-06T15:30:44Z");
+    const auto pos  = doc.find("2026-12-06T15:30:44Z");
     ASSERT_NE(pos, std::string::npos);
     doc.replace(pos, 20, "garbage");
     const auto r = DeserializeNote(doc);
@@ -415,18 +421,19 @@ TEST(Errors, HugeUnsignedIntegersRejectedWithoutNarrowing) {
     for (const char* lit : {"18446744073709551615", "9223372036854775808"}) {
         SCOPED_TRACE(lit);
         std::string doc = kMinimalDoc;
-        const auto pos = doc.find("\"priority\": 0");
+        const auto pos  = doc.find("\"priority\": 0");
         ASSERT_NE(pos, std::string::npos);
         doc.replace(pos, 13, std::string("\"priority\": ") + lit);
         const auto r = DeserializeNote(doc);
         ASSERT_FALSE(r.has_value());
-        EXPECT_ERR_STARTS_WITH(r.error(),
-                               "codec: parse: field \"priority\": integer out of range");
+        EXPECT_ERR_STARTS_WITH(
+            r.error(),
+            "codec: parse: field \"priority\": integer out of range");
     }
     // The accepted side of the boundary: INT_MAX parses. Validation is the
     // store's job, not the codec's.
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("\"priority\": 0");
+    const auto pos  = doc.find("\"priority\": 0");
     ASSERT_NE(pos, std::string::npos);
     doc.replace(pos, 13, "\"priority\": 2147483647");
     ASSERT_TRUE(DeserializeNote(doc).has_value());
@@ -438,14 +445,15 @@ TEST(Errors, HugeUnsignedIntegersRejectedWithoutNarrowing) {
 
 TEST(ReaderPolicy, BomRejected) {
     std::string doc = std::string("\xEF\xBB\xBF") + kMinimalDoc;
-    const auto r = DeserializeNote(doc);
+    const auto r    = DeserializeNote(doc);
     ASSERT_FALSE(r.has_value());
-    EXPECT_ERR_STARTS_WITH(r.error(), "codec: parse: invalid JSON document: leading BOM");
+    EXPECT_ERR_STARTS_WITH(r.error(),
+                           "codec: parse: invalid JSON document: leading BOM");
 }
 
 TEST(ReaderPolicy, InvalidUtf8InStringsRejected) {
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("01TEST");
+    const auto pos  = doc.find("01TEST");
     ASSERT_NE(pos, std::string::npos);
     doc.insert(pos, 1, '\xFF');  // raw invalid byte inside the id string
     const auto r = DeserializeNote(doc);
@@ -455,7 +463,7 @@ TEST(ReaderPolicy, InvalidUtf8InStringsRejected) {
 
 TEST(ReaderPolicy, LoneSurrogateEscapeRejected) {
     std::string doc = kMinimalDoc;
-    const auto pos = doc.find("01TEST");
+    const auto pos  = doc.find("01TEST");
     ASSERT_NE(pos, std::string::npos);
     // Literal JSON text: a lone high surrogate escape inside the id string.
     doc.replace(pos, 6, "01\\ud800TEST");
