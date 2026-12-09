@@ -17,7 +17,18 @@ patch with the 409-conflict current-note body, delete, admin reindex)
 with the int64 priority carrier; the api suite stands at 29 tests. The
 triple gate is green after both slices (plain 14/14, ASan 10/10, TSan
 14/14; api 29/29, codec 26/26, store 89/89; difftest passes as a
-semantic-equality gate). S3-S4 and the three feature reviews remain.
+semantic-equality gate). S3 and S4 are DONE. S3 landed the worker
+pipeline (chain runner, whisper adapter with 4xx-permanent /
+5xx-transport-malformed-retryable classification, backoff with the 1s
+floor, boot recovery, event-driven loop), the stub whisper as library
++ binary, the real process wiring in app/main.cc, and the JSON
+depth-budget guard at every parse site (cpp/jsonutil). S4 ran the
+acceptance walkthrough (cpp/testing/acceptance.sh) against the real
+binaries: 9/9 pass, report in docs/ACCEPTANCE-CPP.md. Feature
+reviews: the API surface closed; the worker pipeline closed after two
+fix rounds (UTF-8 sanitizer accumulator, stream payload cap, depth
+guard). Gate state: plain 16/16, ASan 11/11, TSan 16/16; api 39/39,
+worker 18/18, jsonutil 9/9, store 89/89.
 
 ## 0. Directive (2026-12-08, Stas)
 

@@ -127,3 +127,9 @@ recovery, commit hygiene) is `docs/cards/phase-1-mvp.md` §Acceptance script;
 its executed transcript with deviations is
 [`docs/ACCEPTANCE-PHASE1.md`](docs/ACCEPTANCE-PHASE1.md).
 
+The C++ port ships its own runnable acceptance walk:
+`cpp/testing/acceptance.sh` boots the stub whisper and the lucien
+binary in a fresh workspace and runs the same steps, including the
+killed-mid-transcription boot recovery. Executed 2026-12-09: 9/9
+pass; the report is [`docs/ACCEPTANCE-CPP.md`](docs/ACCEPTANCE-CPP.md).
+
