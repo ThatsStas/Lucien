@@ -7,6 +7,7 @@
 
 #include "worker/worker.h"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <chrono>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include "domain/note.h"
 #include "index/index.h"
 #include "log/log.h"
+#include "store/codec.h"
 #include "store/store.h"
 #include "testing/stub_whisper/stub_whisper.h"
 
@@ -418,6 +420,52 @@ TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
     if (again) {
         EXPECT_EQ(again->processing.step, std::string(domain::StepNone));
     }
+}
+
+// Divergence pin: persist writes the note file BEFORE the index
+// upsert, and the two storage targets can fail independently. A
+// failure between them leaves the file retired ('none') while the
+// index row keeps the old step, so the note keeps surfacing in
+// discovery and burns a slot. The already-'none' branch of
+// RetireFromDiscovery reconciles the row: after one call, discovery
+// no longer sees the note. The divergence is simulated by rewriting
+// the file directly (the store never sees the intermediate state);
+// against code that skips the reconcile the stale row survives the
+// call and this test fails.
+TEST_F(WorkerTest, RetirementHealsStaleIndexRow) {
+    store::CreateRequest req;
+    req.source_kind = "text";
+    req.text = "stale row";
+    auto created = store_->Create(req);
+    ASSERT_TRUE(created.has_value());
+    const std::string id = created->id;
+
+    // Crash-window shape: the file says 'none', the index row still
+    // says 'tag'. Serialize a mutated copy straight over the file.
+    domain::Note diverged = *created;
+    diverged.processing.step = std::string(domain::StepNone);
+    std::ofstream out(dir_ / (id + ".json"), std::ios::trunc);
+    ASSERT_TRUE(out.good());
+    out << store::SerializeNote(diverged);
+    out.close();
+
+    // Sanity: the stale index row still surfaces the note.
+    auto due = idx_->DiscoverDue(std::chrono::system_clock::now(), 32);
+    ASSERT_TRUE(due.has_value()) << (due ? "" : due.error().message);
+    EXPECT_NE(std::find(due->begin(), due->end(), id), due->end());
+
+    // The heal: one retirement call reconciles the row from the file.
+    auto healed = store_->RetireFromDiscovery(id);
+    ASSERT_TRUE(healed.has_value())
+        << (healed ? "" : healed.error().message);
+    if (healed) {
+        EXPECT_EQ(healed->processing.step, std::string(domain::StepNone));
+    }
+
+    // The row no longer surfaces the note.
+    due = idx_->DiscoverDue(std::chrono::system_clock::now(), 32);
+    ASSERT_TRUE(due.has_value()) << (due ? "" : due.error().message);
+    EXPECT_EQ(std::find(due->begin(), due->end(), id), due->end());
 }
 
 // The starvation pin: the discovery batch is LIMIT 32 ordered by
