@@ -28,7 +28,11 @@ binaries: 9/9 pass, report in docs/ACCEPTANCE-CPP.md. Feature
 reviews: the API surface closed; the worker pipeline closed after two
 fix rounds (UTF-8 sanitizer accumulator, stream payload cap, depth
 guard). Gate state: plain 16/16, ASan 11/11, TSan 16/16; api 39/39,
-worker 18/18, jsonutil 9/9, store 89/89.
+worker 20/20, jsonutil 9/9, store 89/89. Whole-system review closed
+(discovery-starvation fix + index-reconcile heal, each pinned with a
+witnessed falsification). cpp-port merged into main locally
+(fast-forward, 39 commits, tip 2d44d05); Stas pushes. Go-tree
+retirement decision handed to Stas with the merge report.
 
 ## 0. Directive (2026-12-08, Stas)
 
