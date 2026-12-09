@@ -408,6 +408,16 @@ TEST_F(WorkerTest, NoPipelineNoteIsRetiredFromDiscovery) {
     EXPECT_EQ(after.processing.retry_count, 0);
     ASSERT_EQ(after.entries.size(), 1u);
     EXPECT_EQ(after.entries[0].text, "hello");
+
+    // A second retirement takes the already-'none' branch: idempotent,
+    // and it reconciles the index row (self-healing a partial persist
+    // failure that left the file retired but the index stale).
+    auto again = store_->RetireFromDiscovery(id);
+    EXPECT_TRUE(again.has_value())
+        << (again ? "" : again.error().message);
+    if (again) {
+        EXPECT_EQ(again->processing.step, std::string(domain::StepNone));
+    }
 }
 
 // The starvation pin: the discovery batch is LIMIT 32 ordered by

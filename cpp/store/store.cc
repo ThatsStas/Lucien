@@ -1245,7 +1245,18 @@ std::expected<domain::Note, StoreError> Store::RetireFromDiscovery(
         return std::unexpected(n.error());
     }
     if (n->processing.step == std::string(domain::StepNone)) {
-        return *n;  // already retired: no persist at all
+        // Already retired: no file rewrite, no clock, no commit, no
+        // wake. BUT reconcile the index row first: a previous persist
+        // may have failed BETWEEN the file write and idx_.Upsert (the
+        // two are separate storage targets), leaving the file at 'none'
+        // and the index row stale — the note would be rediscovered
+        // forever and burn a discovery slot. The upsert heals it on
+        // the next encounter (idempotent).
+        if (auto u = idx_.Upsert(*n); !u) {
+            return std::unexpected(StoreError{
+                u.error().kind, "index upsert: " + u.error().message});
+        }
+        return *n;
     }
     const std::string former = n->processing.step;
     n->processing.step = std::string(domain::StepNone);
