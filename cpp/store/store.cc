@@ -302,8 +302,17 @@ std::expected<void, StoreError> RecordingVcs::Init() {
 std::expected<void, StoreError> RecordingVcs::CommitPaths(
     const std::vector<std::string>& paths, const std::string& message) {
     std::lock_guard lock(mu_);
+    if (commit_failure_) {
+        return std::unexpected(
+            StoreError{StoreErrorKind::Io, "git commit: simulated failure"});
+    }
     commits_.push_back(RecordedCommit{paths, message});
     return {};
+}
+
+void RecordingVcs::SetCommitFailure(bool fail) {
+    std::lock_guard lock(mu_);
+    commit_failure_ = fail;
 }
 
 int RecordingVcs::Inits() const {

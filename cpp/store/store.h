@@ -86,9 +86,15 @@ class RecordingVcs final : public Vcs {
     int Inits() const;
     std::vector<RecordedCommit> Commits() const;
 
+    // Test knob: when set, CommitPaths fails with an Io error (the
+    // git-executor failure mode), so layers above the store can pin
+    // their server-error mappings end to end.
+    void SetCommitFailure(bool fail);
+
   private:
     mutable std::mutex mu_;
     int inits_ = 0;
+    bool commit_failure_ = false;
     std::vector<RecordedCommit> commits_;
 };
 

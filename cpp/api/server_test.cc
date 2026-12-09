@@ -393,6 +393,12 @@ TEST_F(ApiTest, EncodedControlCharactersRouteAndLog) {
         << access[0];
     EXPECT_NE(access[0].find("reason=not found"), std::string::npos)
         << access[0];
+    // LOG-FORGING GUARD: the decoded LF is percent-encoded in the
+    // record, so the message stays ONE physical line — the
+    // one-line-per-request invariant holds physically, not just in
+    // Log() call counts.
+    EXPECT_EQ(access[0].find('\n'), std::string::npos) << access[0];
+    EXPECT_NE(access[0].find("path=/%0A"), std::string::npos) << access[0];
 
     // Inside /v1: the auth gate runs and bounces with the 401
     // envelope, the WARN and the access line. An observer must not be
@@ -404,9 +410,15 @@ TEST_F(ApiTest, EncodedControlCharactersRouteAndLog) {
     EXPECT_NE(logger_->Dump().find("WARN auth rejected reason=missing_header"),
               std::string::npos)
         << logger_->Dump();
+    // The WARN line carries the sanitized path too.
+    auto warns = logger_->LinesContaining("auth rejected");
+    ASSERT_EQ(warns.size(), 1u) << logger_->Dump();
+    EXPECT_EQ(warns[0].find('\n'), std::string::npos) << warns[0];
+    EXPECT_NE(warns[0].find("path=/v1/%0A"), std::string::npos) << warns[0];
     access = logger_->LinesContaining("http request");
     ASSERT_EQ(access.size(), 1u) << logger_->Dump();
     EXPECT_NE(access[0].find("status=401"), std::string::npos) << access[0];
+    EXPECT_EQ(access[0].find('\n'), std::string::npos) << access[0];
 
     // Authenticated: the gate admits, the dispatch default answers the
     // JSON 404, one access line.
@@ -575,6 +587,11 @@ TEST_F(ApiTest, ListBadParamsAnswer400WithReason) {
         {"min_age=7x", "{\"error\":\"invalid min_age 7x\"}\n"},
         {"min_age=2562047h2562047h",
          "{\"error\":\"invalid min_age 2562047h2562047h\"}\n"},
+        // The day multiply's range guard: 2e14 days overflow int64
+        // seconds (signed UB without the guard); the parse rejects and
+        // the 400 names the value.
+        {"min_age=200000000000000d",
+         "{\"error\":\"invalid min_age 200000000000000d\"}\n"},
         {"max_age=x", "{\"error\":\"invalid max_age x\"}\n"},
         {"modified_since=noon", "{\"error\":\"invalid modified_since noon\"}\n"},
         {"processing_status=bogus",
@@ -1632,6 +1649,90 @@ TEST_F(ApiTest, MutationRoutesBehindAuth) {
     // The note survived the bounced delete.
     auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
     EXPECT_EQ(g.status, 200) << g.body;
+}
+
+// The taxonomy declares Io a SERVER error (store/errors.h): a failing
+// git executor must not dress as a client fault. The knob fails every
+// CommitPaths with an Io error; Create persists the file, then the
+// commit fails, and the route answers 500 with OUR text — the
+// assembled internal message stays in the log, out of the envelope.
+TEST_F(ApiTest, StoreIoErrorsAnswer500) {
+    vcs_.SetCommitFailure(true);
+    auto r = Req("POST", "/v1/notes", R"({"text":"x"})", "application/json",
+                 Authed());
+    EXPECT_EQ(r.status, 500) << r.body;
+    EXPECT_EQ(r.body, "{\"error\":\"storage failure\"}\n") << r.body;
+    // The internal text leaked nowhere in the response.
+    EXPECT_EQ(r.body.find("simulated failure"), std::string::npos) << r.body;
+}
+
+// The oversize envelope on the MUTATION routes (create's twin is pinned
+// in CreateOversizeJSONAnswers400Envelope) and the exact-cap boundary:
+// the check is strict greater-than, so a body of exactly 1 MB is
+// ACCEPTED.
+TEST_F(ApiTest, OversizeMutationBodies) {
+    const std::string id = CreateNote("cap probe");
+
+    // Append over the cap: 400 with the envelope text.
+    const std::string fat_append =
+        R"({"text":")" + std::string(1100000, 'x') + R"("})";
+    auto ra = Req("POST", "/v1/notes/" + id + "/append", fat_append,
+                  "application/json", Authed());
+    EXPECT_EQ(ra.status, 400) << ra.body;
+    EXPECT_EQ(ra.body, "{\"error\":\"request body too large\"}\n") << ra.body;
+
+    // Patch over the cap: same.
+    const std::string fat_patch =
+        R"({"base_modified":"2026-12-09T00:00:00Z","state":")" +
+        std::string(1100000, 'x') + R"("})";
+    auto rp = Req("PATCH", "/v1/notes/" + id, fat_patch, "application/json",
+                  Authed());
+    EXPECT_EQ(rp.status, 400) << rp.body;
+    EXPECT_EQ(rp.body, "{\"error\":\"request body too large\"}\n") << rp.body;
+
+    // Exactly 1 MB: accepted (the check is >, not >=). The padding is
+    // DERIVED from the framing sizes, not a hardcoded constant.
+    const std::size_t cap = std::size_t{1} << 20;
+    const std::string prefix = R"({"text":")";
+    const std::string suffix = R"("})";
+    const std::string exact = prefix +
+                              std::string(cap - prefix.size() - suffix.size(),
+                                          'x') +
+                              suffix;
+    ASSERT_EQ(exact.size(), cap);
+    auto re = Req("POST", "/v1/notes", exact, "application/json", Authed());
+    EXPECT_EQ(re.status, 201) << re.body;
+}
+
+// The nullable-tags distinction: tags ABSENT or null LEAVES the list
+// alone; an EMPTY ARRAY CLEARS it. (Absent is pinned implicitly by the
+// other patch cases; null and [] are pinned here.)
+TEST_F(ApiTest, PatchNullableTags) {
+    const std::string id =
+        CreateNote("tagged", {domain::Tag{"work", "human"}});
+    auto CurrentBase = [&]() {
+        auto g = Req("GET", "/v1/notes/" + id, "", "", Authed());
+        EXPECT_EQ(g.status, 200) << g.body;
+        return nlohmann::json::parse(g.body)["modified"].get<std::string>();
+    };
+
+    // null: leave alone.
+    auto rn = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","tags":null})",
+                  "application/json", Authed());
+    ASSERT_EQ(rn.status, 200) << rn.body;
+    auto nn = nlohmann::json::parse(rn.body);
+    ASSERT_EQ(nn["tags"].size(), 1u) << rn.body;
+    EXPECT_EQ(nn["tags"][0]["name"], "work") << rn.body;
+
+    // []: clear the whole list.
+    auto rc = Req("PATCH", "/v1/notes/" + id,
+                  R"({"base_modified":")" + CurrentBase() +
+                      R"(","tags":[]})",
+                  "application/json", Authed());
+    ASSERT_EQ(rc.status, 200) << rc.body;
+    EXPECT_EQ(nlohmann::json::parse(rc.body)["tags"].size(), 0u) << rc.body;
 }
 
 #undef CURRENT_BASE

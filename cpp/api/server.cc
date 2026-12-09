@@ -53,6 +53,29 @@ std::string FormatRemote(const httplib::Request& req) {
     return req.remote_addr + ":" + std::to_string(req.remote_port);
 }
 
+// Log-field sanitizer (OUR contract): the request path arrives
+// PERCENT-DECODED, so a crafted target can smuggle CR/LF into any log
+// line that interpolates it — log forging, and a physical breach of the
+// one-line-per-request invariant. Every control character (C0 and DEL)
+// is percent-encoded (%XX, uppercase hex) before interpolation;
+// printables and UTF-8 pass through untouched.
+std::string SanitizeLogField(std::string_view s) {
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size());
+    for (const char c : s) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc < 0x20 || uc == 0x7f) {
+            out += '%';
+            out += kHex[(uc >> 4) & 0xf];
+            out += kHex[uc & 0xf];
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 // server.go:125-139's access line. Two call sites preserve Go's
 // one-line-per-request invariant: the handler wrapper for requests
 // that reach a handler, and the pre-request auth seam for bounces
@@ -64,7 +87,8 @@ void EmitAccess(const std::shared_ptr<log::Logger>& logger,
     const auto dur_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(dur).count();
     logger->Log(log::Level::Debug,
-                "http request method=" + req.method + " path=" + req.path +
+                "http request method=" + req.method + " path=" +
+                    SanitizeLogField(req.path) +
                     " status=" + std::to_string(status) +
                     " dur_ms=" + std::to_string(dur_ms) + " remote=" +
                     FormatRemote(req) + " reason=" + reason);
@@ -253,6 +277,12 @@ std::optional<std::chrono::seconds> ParseAge(std::string_view v) {
         if (!ParseInt(v.substr(0, v.size() - 1), &n) || n < 0) {
             return std::nullopt;
         }
+        // The day multiply needs the same range guard ParseDuration
+        // carries: seconds(n) * 86400 overflows signed int64 (UB) for
+        // n above INT64_MAX / 86400. Reject; the caller answers 400.
+        if (n > std::numeric_limits<long long>::max() / 86400) {
+            return std::nullopt;
+        }
         return std::chrono::seconds(n) * 86400;
     }
     const auto d = ParseDuration(v);
@@ -300,6 +330,14 @@ void StoreErr(httplib::Response& res,
             logger->Log(log::Level::Error,
                         "corrupt note file err=" + err.message);
             JsonErr(res, 500, "note file corrupt");
+            break;
+        case store::StoreErrorKind::Io:
+            // The taxonomy declares Io a SERVER error (errors.h): a
+            // disk or git failure is not the client's fault, so it
+            // answers 500, and the assembled internal text stays in
+            // the log instead of leaking into the envelope.
+            logger->Log(log::Level::Error, "store io err=" + err.message);
+            JsonErr(res, 500, "storage failure");
             break;
         case store::StoreErrorKind::PendingTranscription:
             JsonErr(res, 409, "transcription in flight; retry after it lands");
@@ -1302,8 +1340,8 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
         if (!reason.empty()) {
             logger->Log(log::Level::Warn,
                         "auth rejected reason=" + reason + " method=" +
-                            req.method + " path=" + req.path + " remote=" +
-                            FormatRemote(req));
+                            req.method + " path=" + SanitizeLogField(req.path) +
+                            " remote=" + FormatRemote(req));
             EmitAccess(logger, req, 401,
                        std::chrono::steady_clock::now() - req.start_time_,
                        "unauthorized");
@@ -1312,7 +1350,8 @@ std::unique_ptr<httplib::Server> Server::BuildRouter() const {
         }
         logger->Log(log::Level::Debug,
                     "auth accepted client=" + client + " method=" +
-                        req.method + " path=" + req.path + " remote=" +
+                        req.method + " path=" + SanitizeLogField(req.path) +
+                        " remote=" +
                         FormatRemote(req));
         return httplib::Server::HandlerResponse::Unhandled;
     };
